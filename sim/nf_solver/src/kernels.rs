@@ -150,7 +150,6 @@ impl Pipes {
     pub fn build(device: &Device) -> Arc<Pipes> {
         let common = sh!("common");
         let stencil = sh!("stencil");
-        let stencil_sh = sh!("stencil_sh");
         let scene = sh!("scene_common");
         let vel = sh!("velsample");
         // the template uses a bare `T`; avoid clobbering identifiers by substituting a unique token
@@ -170,17 +169,16 @@ impl Pipes {
         let with_stencil = |s: &str| s.replace("// STENCIL\n", stencil);
         add!("fill", sh!("fill"), 1);
         add!("copy", sh!("copy"), 2);
-        add!("divergence", sh!("divergence"), 6);
+        add!("divergence", sh!("divergence"), 7);
         add!("rbgs", &with_stencil(sh!("rbgs")), 6);
         add!("jacobi", &with_stencil(sh!("jacobi")), 7);
         add!("residual", &with_stencil(sh!("residual")), 7);
         add!("apply_dot", &with_stencil(sh!("apply_dot")), 7);
         add!("resid_restrict", &with_stencil(sh!("resid_restrict")), 8);
         add!("prolong", sh!("prolong"), 7);
-        add!("coarsen_label", sh!("coarsen_label"), 2);
-        add!("coarsen_beta", sh!("coarsen_beta"), 7);
-        add!("coarse_solve", &sh!("coarse_solve").replace("// STENCIL_SH\n", stencil_sh), 6);
-        add!("grad", sh!("grad"), 7);
+        add!("coarsen", sh!("coarsen"), 8);
+        add!("coarse_solve", sh!("coarse_solve"), 6);
+        add!("grad", sh!("grad"), 8);
         add!("sum_reduce", sh!("sum_reduce"), 3);
         add!("dot2", sh!("dot2"), 5);
         add!("scalar", sh!("scalar"), 2);
@@ -254,8 +252,7 @@ impl Pipes {
         add!("scalar4", sh!("scalar4"), 2);
         add!("rescale", sh!("rescale"), 2);
         add!("maxvel", sh!("maxvel"), 4);
-        add!("centervel", sh!("centervel"), 4);
-        add!("vorticity", sh!("vorticity"), 2);
+        add!("vorticity", sh!("vorticity"), 4);
         add!("confine", sh!("confine"), 7);
         add!("viscosity", sh!("viscosity"), 5);
 

@@ -321,7 +321,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 ",
     );
     let _ = writeln!(s, "    let wb = {}u + t * {}u;", c.w_off, cin * co);
-    let mut fma = |s: &mut String, name: &str, ch: usize| {
+    let fma = |s: &mut String, name: &str, ch: usize| {
         // ch = input channel index inside the concatenated tensor (c4 * 4 + k)
         let k = ch % 4;
         if split {
@@ -396,7 +396,7 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
         }
     }
     let (px, py, pz) = ((bx + 2) as usize, (by + 2) as usize, (bz + 2) as usize);
-    let mut emit_src = |s: &mut String, name: &str, n4: usize, base_ch: usize, coarse: bool| {
+    let emit_src = |s: &mut String, name: &str, n4: usize, base_ch: usize, coarse: bool| {
         if n4 == 0 {
             return;
         }

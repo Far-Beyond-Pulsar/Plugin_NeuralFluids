@@ -184,7 +184,7 @@ fn main() {
                     // best of 3 blocks of 60 runs (lowest median): other processes only ever add time
                     let mut best: Vec<f64> = vec![];
                     for _ in 0..3 {
-                        let mut b = time_projection(&mut s, 60);
+                        let b = time_projection(&mut s, 60);
                         if best.is_empty() || pct(&mut b.clone(), 0.5) < pct(&mut best.clone(), 0.5) {
                             best = b;
                         }

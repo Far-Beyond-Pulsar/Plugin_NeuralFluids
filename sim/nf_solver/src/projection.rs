@@ -89,6 +89,8 @@ struct LRef<'a> {
 struct Aux {
     partial: Buffer,
     scal: Buffer,
+    /// max |velocity| after the gradient update (bits of an f32; reset by the divergence kernel)
+    umax: Buffer,
     /// full indirect arguments of every gated multigrid dispatch (3 u32 per slot)
     gate_full: Buffer,
     /// the arguments in use: `gate_full`, or zeros once the early-out flag is set
@@ -171,14 +173,29 @@ fn rbgs<P: ComputeRecorder>(rec: &mut Rec<P>, l: &LRef, color: u32, gate: Gate) 
     gdispatch(rec, "rbgs", &[l.label, l.bx, l.by, l.bz, l.q, l.rhs], p, groups3([l.dims[0].div_ceil(2), l.dims[1], l.dims[2]]), gate);
 }
 
+/// Labels and face coefficients of every coarse level. Dispatch k makes the coefficients of level k (k >= 1) and the
+/// labels of level k + 1: both read only the labels of level k (`coarsen.wgsl`).
 fn coarsen<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier) {
-    let kb = "coarsen_beta";
-    for l in 1..r.len() {
-        let (f, c) = (&r.at(l - 1), &r.at(l));
-        let mut p = p3(f.dims);
-        p.a = [c.dims[0], c.dims[1], c.dims[2], 0];
-        rec.dispatch("coarsen_label", &[f.label, c.label], p, groups3(c.dims));
-        rec.dispatch(kb, &[c.label, f.bx, f.by, f.bz, c.bx, c.by, c.bz], p, groups3([c.dims[0] + 1, c.dims[1] + 1, c.dims[2] + 1]));
+    let len = r.len();
+    if len < 2 {
+        return;
+    }
+    for k in 0..len {
+        let cur = r.at(k);
+        let has_beta = k >= 1;
+        let has_label = k + 1 < len;
+        // what a disabled half binds: buffers of the hierarchy distinct from the enabled half's (never written)
+        let fine = if has_beta { r.at(k - 1) } else { r.at(0) };
+        let coarse_b = if has_beta { cur } else { r.at(1) };
+        let next = if has_label { r.at(k + 1) } else { r.at(k - 1) };
+        let nn = if has_label { next.dims } else { [0; 3] };
+        let p = Params {
+            d: [fine.dims[0], fine.dims[1], fine.dims[2], has_beta as u32 | (has_label as u32) << 1],
+            a: [cur.dims[0], cur.dims[1], cur.dims[2], 0],
+            g: [f32::from_bits(nn[0]), f32::from_bits(nn[1]), f32::from_bits(nn[2]), 0.0],
+            ..Default::default()
+        };
+        rec.dispatch("coarsen", &[cur.label, fine.bx, fine.by, fine.bz, coarse_b.bx, coarse_b.by, coarse_b.bz, next.label], p, groups3([cur.dims[0] + 1, cur.dims[1] + 1, cur.dims[2] + 1]));
     }
 }
 
@@ -365,7 +382,7 @@ impl Projection {
         gpu.upload(&gate_full, &full);
         let gate_args = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("gate args"), size: (full.len() as u64 * 4).max(16), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
         gpu.upload(&gate_args, &full);
-        let aux = Aux { partial: gpu.storage("partials", 2 * (n / 32 + 4096) * 4), scal: gpu.storage("scalars", 64), gate_full, gate_args, slots };
+        let aux = Aux { partial: gpu.storage("partials", 2 * (n / 32 + 4096) * 4), scal: gpu.storage("scalars", 64), umax: gpu.storage("max speed", 4), gate_full, gate_args, slots };
         Projection {
             gpu: gpu.clone(),
             ctx: Ctx::new(gpu, pipes),
@@ -413,6 +430,11 @@ impl Projection {
         self.neural = Some(Box::new(crate::neural::GpuNet::from_path(&self.gpu, path, self.dims)?));
         Ok(())
     }
+    /// One word: the bits of max |velocity| over every face after the last recorded gradient update (the gradient
+    /// kernel reduces the values it writes; a non-negative `f32`'s bits order like the value).
+    pub fn max_speed_buffer(&self) -> &Buffer {
+        &self.aux.umax
+    }
     pub fn level_count(&self) -> usize {
         self.levels.len() + 1
     }
@@ -451,17 +473,17 @@ impl Projection {
     }
 
     fn divergence_in<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, aux: &Aux) {
-        rec.dispatch("divergence", &[&g.label, &g.u, &g.v, &g.w, &g.q, &g.d], p3(g.dims), groups3(g.dims));
+        rec.dispatch("divergence", &[&g.label, &g.u, &g.v, &g.w, &g.q, &g.d, &aux.umax], p3(g.dims), groups3(g.dims));
         if g.singular {
             mean_sub(rec, g, aux, &g.d);
         }
     }
-    fn gradient_in<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, vmax: f32) {
+    fn gradient_in<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, aux: &Aux, vmax: f32) {
         let mut p = p3(g.dims);
         p.f[0] = vmax;
         rec.dispatch(
             "grad",
-            &[&g.bx, &g.by, &g.bz, &g.q, &g.u, &g.v, &g.w],
+            &[&g.bx, &g.by, &g.bz, &g.q, &g.u, &g.v, &g.w, &aux.umax],
             p,
             groups3([g.dims[0] + 1, g.dims[1] + 1, g.dims[2] + 1]),
         );
@@ -554,7 +576,7 @@ impl Projection {
         self.ctx.reset();
         {
             let mut rec = Rec::new(&mut self.ctx, enc);
-            Self::gradient_in(&mut rec, g, self.max_velocity);
+            Self::gradient_in(&mut rec, g, &self.aux, self.max_velocity);
         }
         self.ctx.flush();
     }
@@ -582,7 +604,7 @@ impl Projection {
             Self::warm_in(&mut rec, g, self.tuning.warm_start, self.qhist.as_ref());
             if !neural {
                 Self::solve_in(&mut rec, g, self.kind, &self.levels, &self.aux, cfg);
-                Self::gradient_in(&mut rec, g, self.max_velocity);
+                Self::gradient_in(&mut rec, g, &self.aux, self.max_velocity);
             }
         }
         if neural {
@@ -593,7 +615,7 @@ impl Projection {
             self.neural.as_mut().unwrap().encode(raw, g);
             let mut rec = Rec::new(&mut self.ctx, enc);
             Self::solve_in(&mut rec, g, self.kind, &self.levels, &self.aux, cfg);
-            Self::gradient_in(&mut rec, g, self.max_velocity);
+            Self::gradient_in(&mut rec, g, &self.aux, self.max_velocity);
         }
         self.ctx.flush();
         self.last = self.ctx.dispatches - before;

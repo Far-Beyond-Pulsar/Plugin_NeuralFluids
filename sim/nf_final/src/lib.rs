@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
+pub mod cpu;
 pub mod dam;
+pub mod fingerprint;
 pub mod frame;
 pub mod liquid;
 pub mod mg;

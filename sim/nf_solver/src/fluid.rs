@@ -2,7 +2,8 @@
 //!
 //! Step order: [CFL sub-steps: species advection, velocity advection] -> `cell_update` (colliders -> labels,
 //! emitters, dissipation, density / viscosity / extinction) -> `faces` (beta, wall velocities, buoyancy,
-//! emitter velocity) -> vorticity confinement -> viscosity -> projection -> max-velocity reduction.
+//! emitter velocity) -> vorticity confinement -> viscosity -> projection (its gradient kernel also reduces the max
+//! velocity for the CFL count).
 //!
 //! Gravity: the projection works on the pressure deviation from the ambient hydrostatic pressure, so the
 //! body acceleration on a face is `g (1 - beta)` with `beta = rho_ambient / rho_face`: a uniform ambient gas
@@ -135,12 +136,10 @@ pub struct FluidSystem {
     pub nu: Buffer,
     /// per cell `sum_k c_k extinction_k` for the renderer
     pub ext: Buffer,
-    vc: Buffer,
     om: Buffer,
     colls: Buffer,
     emits: Buffer,
     sp: Buffer,
-    maxvel: Buffer,
     fpartial: Buffer,
     msum: Buffer,
     pub time: f32,
@@ -188,7 +187,9 @@ pub struct GpuStepTimes {
     pub advect_ms: f64,
     pub cells_faces_ms: f64,
     pub forces_ms: f64,
+    /// the projection, with the max-velocity reduction (done by its gradient kernel)
     pub project_ms: f64,
+    /// the separate max-velocity reduction: only a step whose projection did not run (lagged) has one
     pub maxvel_ms: f64,
     pub total_ms: f64,
 }
@@ -204,7 +205,7 @@ pub struct FineStepTimes {
     /// the pressure solve proper (for `Neural` the network pass plus the polish sweeps)
     pub solve_ms: f64,
     pub gradient_ms: f64,
-    /// tile marking (culling) and the max-velocity reduction
+    /// tile marking (culling); the max-velocity reduction is part of `gradient_ms`
     pub misc_ms: f64,
     pub total_ms: f64,
 }
@@ -214,8 +215,8 @@ pub struct StageTimes {
     pub advect_ms: f64,
     pub cells_faces_ms: f64,
     pub forces_ms: f64,
+    /// the projection, with the max-velocity reduction (its gradient kernel)
     pub project_ms: f64,
-    pub maxvel_ms: f64,
     pub total_ms: f64,
 }
 
@@ -259,12 +260,10 @@ impl FluidSystem {
             rho: s("rho", n),
             nu: s("nu", n),
             ext: s("ext", n),
-            vc: s("vc", 4 * n),
             om: s("om", 4 * n),
             colls: s("colliders", (MAX_COLL * 16) as u64),
             emits: s("emitters", (MAX_EMIT * 16) as u64),
             sp: s("species params", 16),
-            maxvel: s("maxvel", 4),
             fpartial: s("species partials", 4 * (n / 256 + 64)),
             msum: s("species sums", 8),
             g,
@@ -630,10 +629,9 @@ impl FluidSystem {
             rec.dispatch("turbulence", &[&self.c, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz], p, groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
         }
         if eps > 0.0 {
-            rec.dispatch("centervel", &[&g.u, &g.v, &g.w, &self.vc], pd(dims), groups3(dims));
             let mut p = pd(dims);
             p.f[0] = dx;
-            rec.dispatch("vorticity", &[&self.vc, &self.om], p, groups3(dims));
+            rec.dispatch("vorticity", &[&g.u, &g.v, &g.w, &self.om], p, groups3(dims));
             p.f = [dx, dt, eps, 0.0];
             rec.dispatch("confine", &[&self.om, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz], p, groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
         }
@@ -656,12 +654,15 @@ impl FluidSystem {
         }
     }
 
+    /// The max |velocity| reduction into the projection's word, for a step whose projection did not run (a lagged
+    /// step without sweeps): otherwise the gradient kernel already wrote it.
     fn stage_maxvel<E: Encoder + ?Sized>(&mut self, enc: &mut E) {
         let dims = self.cfg.dims;
         let mut rec = Rec::new(&mut self.ctx, enc);
-        rec.fill(&self.maxvel, 1, 0.0);
+        let mx = self.proj.max_speed_buffer();
+        rec.fill(mx, 1, 0.0);
         let g = &self.g;
-        rec.dispatch("maxvel", &[&g.u, &g.v, &g.w, &self.maxvel], pd(dims), groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
+        rec.dispatch("maxvel", &[&g.u, &g.v, &g.w, mx], pd(dims), groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
     }
 
     /// Sub-steps for `dt` from the max velocity `umax` (plus `margin` m/s).
@@ -678,7 +679,7 @@ impl FluidSystem {
         if self.steps == 0 {
             return 1;
         }
-        let bits: Vec<u32> = self.gpu.read(&self.maxvel, 1);
+        let bits: Vec<u32> = self.gpu.read(self.proj.max_speed_buffer(), 1);
         let umax = f32::from_bits(bits[0]);
         self.last_umax = umax;
         self.substeps_for(dt, umax)
@@ -726,17 +727,24 @@ impl FluidSystem {
         let d3 = self.ctx.dispatches;
         mark(enc);
         let lag = self.cfg.quality.projection.lag.max(1) as u64;
-        if lag == 1 || self.steps.is_multiple_of(lag) {
+        let projected = if lag == 1 || self.steps.is_multiple_of(lag) {
             self.proj.record(enc, &self.g)?;
+            true
         } else if self.cfg.quality.projection.lag_sweeps > 0 {
             let kind = self.proj.kind();
             self.proj.set_kind(ProjectionKind::Rbgs { iters: self.cfg.quality.projection.lag_sweeps });
             let r = self.proj.record(enc, &self.g);
             self.proj.set_kind(kind);
             r?;
-        }
+            true
+        } else {
+            false
+        };
         mark(enc);
-        self.stage_maxvel(enc);
+        // the gradient kernel of the projection reduced the max velocity already
+        if !projected {
+            self.stage_maxvel(enc);
+        }
         mark(enc);
         self.counts = [d1 - d0, d2 - d1, d3 - d2, self.ctx.dispatches - d3];
         Ok(())
@@ -773,7 +781,7 @@ impl FluidSystem {
         if self.cfg.substeps.is_none() {
             let device = self.gpu.device.clone();
             let read = self.cfl_read.get_or_insert_with(|| AsyncWord::new(&device, "nf max velocity"));
-            read.request(enc, &self.maxvel);
+            read.request(enc, self.proj.max_speed_buffer());
         }
         Ok(())
     }
@@ -959,7 +967,6 @@ impl FluidSystem {
         out.divergence_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.proj.encode_divergence(e, &s.g));
         out.solve_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.proj.encode_neural_solve(e, &s.g).expect("projection"));
         out.gradient_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.proj.encode_gradient(e, &s.g));
-        out.misc_ms += timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_maxvel(e));
         self.timer = Some(timer);
         self.time += dt;
         self.steps += 1;
@@ -999,9 +1006,6 @@ impl FluidSystem {
         dump_case(&self.gpu, &self.g, path, Some(&q_prev), q_ref.as_deref())?;
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.proj.encode(&mut enc, &self.g).expect("projection");
-        self.ctx.reset();
-        self.stage_maxvel(&mut enc);
-        self.ctx.flush();
         self.gpu.queue.submit([enc.finish()]);
         self.time += dt;
         self.steps += 1;
@@ -1031,8 +1035,7 @@ impl FluidSystem {
         t.project_ms = run(self, &|s, e| {
             s.proj.encode(e, &s.g).unwrap();
         });
-        t.maxvel_ms = run(self, &|s, e| s.stage_maxvel(e));
-        t.total_ms = t.advect_ms + t.cells_faces_ms + t.forces_ms + t.project_ms + t.maxvel_ms;
+        t.total_ms = t.advect_ms + t.cells_faces_ms + t.forces_ms + t.project_ms;
         t
     }
 

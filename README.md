@@ -273,23 +273,26 @@ tracer inside this plugin. Turning the network off saves 15-35 percent of render
 Numbers from [sim/README.md](sim/README.md#performance): RTX 4090, release build, GPU timestamps for stage times,
 pipelined submits for frame rates (engine-side cost only, no window or present).
 
-> **A performance pass is in progress.** The numbers below are the last measured ones and will be updated.
+> Step times were measured with 25-50% background GPU load from other processes, so they read a little high; the
+> before/after comparison of the 2026-12-21 fusions in [sim/README.md](sim/README.md#performance) is interleaved and
+> is the cleaner number (128 cubed step 2.38 -> 1.91 ms GPU).
 
 | Measurement | Result |
 |---|---|
-| Simulation step, 128 cubed, multigrid 2 × V(2,2) (default) | 2.22 ms, 429 fps |
+| Simulation step, 128 cubed, multigrid 2 × V(2,2) (default) | 2.50 ms, 386 fps (1.91 ms GPU in the A/B) |
 | Simulation step, 64 cubed, multigrid 2 × V(2,2) | 0.532 ms, 1,734 fps |
 | Volume render, plume, 128 cubed, 960x540, network on | 0.65 ms |
 | Volume render, dense smoke ball, 128 cubed, 960x540 | 1.48 ms |
 | FLIP sub-step, Faithful, 0.28 M / 1.1 M / 2.2 M / 3.8 M particles | 0.73 / 1.9 / 3.3 / 5.3 ms |
-| Whole loop, 128 cubed Faithful (sim 30 / 60 / 120 Hz) | 386 / 297 / 229 fps |
-| Whole loop, 128 cubed Fastest, render scale 0.5 | 1,216 / 1,250 / 1,084 fps |
-| Whole loop, 64 cubed Faithful | 912 / 785 / 714 fps |
+| Whole loop, 128 cubed Faithful (sim 30 / 60 / 120 Hz) | 326 / 248 / 184 fps |
+| Whole loop, 128 cubed Fastest, render scale 0.5 | 1,108 / 1,119 / 964 fps |
+| Whole loop, 64 cubed Faithful | 790 / 679 / 619 fps |
 
 **Honest reading.** A thousand frames per second is reachable, but not at 128 cubed with the physically faithful
-settings: the full loop there sits at roughly 230-390 fps. It takes the Fastest preset, a half-resolution render, or a
-64-cubed grid. Adding up GPU milliseconds over-predicts the loop: it is limited by per-frame CPU submission and driver
-cost, and reducing dispatch count per step is the next real lever.
+settings: the full loop there sits at roughly 180-330 fps. It takes the Fastest preset, a half-resolution render, or a
+64-cubed grid. The loop waits on the GPU, mostly on the volume render of the simulated field, not on CPU submission
+(recording a step costs 17-110 microseconds); fusing dispatches made the gas step 11-20% faster at 128 cubed and left the
+liquid about where it was (P2G and G2P are its biggest costs).
 
 | ![fps](sim/docs/images/charts/fps_vs_grid.png) | ![presets](sim/docs/images/charts/quality_presets.png) |
 |---|---|
@@ -377,7 +380,7 @@ the shader and `weights.rs` with them.
 - Oriented boxes as colliders (the solver's boxes are axis-aligned in the volume's grid; a turned box is taken as the box
   around it).
 - The learned projection (`ProjectionKind::Neural`) in the engine: it needs `nf_neural`, which the engine build leaves out.
-- Fewer dispatches and less CPU submission cost per step, for very high frame rates.
+- A faster liquid transfer (sorted-particle P2G); the liquid is the slowest part of the loop at 4.5 M particles.
 - A dedicated plugin icon.
 
 ## Engine integration

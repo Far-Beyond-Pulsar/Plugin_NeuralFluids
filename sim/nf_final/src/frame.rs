@@ -131,9 +131,15 @@ pub fn run(gpu: &Arc<Gpu>) {
             let (ub, _) = quiet(gpu, &format!("frame n{n} {lname}"));
             for scale in [1.0f32, 0.5] {
                 let mut rig = Rig::new(gpu, n, level, scale);
-                // parts, pipelined
+                // parts, pipelined. The render reads the blend's output: fill it with the current state first (an empty
+                // field renders about 5x faster than the plume and makes the predicted fps far too high)
+                {
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    rig.blend.blend(&mut enc, &rig.s.c, 1.0);
+                    gpu.queue.submit([enc.finish()]);
+                }
                 let (f_render, _) = rig.fps(0.0, 1.5, true, false);
-                                let (f_both, _) = rig.fps(0.0, 1.5, true, true);
+                let (f_both, _) = rig.fps(0.0, 1.5, true, true);
                 gpu.sync();
                 let t0 = Instant::now();
                 for _ in 0..200 {

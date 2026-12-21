@@ -83,7 +83,7 @@ impl Model {
     }
     pub fn layer_params(&self, li: usize) -> (&[f32], &[f32]) {
         let (wo, bo) = self.offsets()[li];
-        let (ci, co) = self.cfg.layers()[li];
+        let (_ci, co) = self.cfg.layers()[li];
         (&self.theta[wo..bo], &self.theta[bo..bo + co])
     }
 

@@ -172,27 +172,67 @@ So: a small opt-in quality bonus, not the way to a thousand frames per second. D
 ## Performance
 
 All numbers: RTX 4090, release build, GPU timestamps for stage times, pipelined submits for fps, median of at least
-100-200 steps, configurations alternated. The GPU is a desktop GPU that was never completely idle (2-5 percent
-background); each CSV in `out/bench_final/` records the utilisation before and after. Raw data and method:
-[`nf_final/NOTES.md`](nf_final/NOTES.md).
+100-200 steps, configurations alternated. Raw data and method: [`nf_final/NOTES.md`](nf_final/NOTES.md); each CSV in
+`out/bench_final/` records the GPU utilisation before and after. **Conditions of the 2026-12-21 run:** the desktop kept
+the GPU at 25-50 percent utilisation from other processes (the earlier pass had 2-5 percent), so the absolute tables below
+are somewhat slower than the earlier ones, most at 96 cubed and above. What this pass changed is measured by an
+interleaved A/B of the two builds under the same conditions (next section), not by comparing tables across days.
 
 ### Simulation step (plume with a sphere, simulation only)
 
 | | 64 cubed | 128 cubed | 160 cubed |
 |---|---|---|---|
-| Jacobi 8 | 0.160 ms, 5 563 fps | 1.45 ms, 656 fps | 3.63 ms, 263 fps |
-| red-black GS 16 | 0.252 ms, 3 553 fps | 1.97 ms, 480 fps | 6.78 ms, 147 fps |
-| **multigrid 1 x V(2,2)** | 0.329 ms, 2 704 fps | 1.72 ms, 529 fps | 5.0 ms, 208 fps |
-| **multigrid 2 x V(2,2) (default)** | 0.532 ms, 1 734 fps | 2.22 ms, 429 fps | 5.79 ms, 166 fps |
-| learned net + 2 sweeps | 0.366 ms, 2 404 fps | 2.31 ms, 409 fps | 5.27 ms, 182 fps |
-| exact CG | 9.5 ms, 107 fps | 24.9 ms, 30 fps | 63.2 ms, 16 fps |
+| Jacobi 8 | 0.190 ms, 3 660 fps | 1.38 ms, 642 fps | 3.95 ms, 250 fps |
+| red-black GS 16 | 0.252 ms, 3 367 fps | 2.37 ms, 396 fps | 7.11 ms, 138 fps |
+| **multigrid 1 x V(2,2)** | 0.296 ms, 2 854 fps | 1.70 ms, 502 fps | 5.49 ms, 197 fps |
+| **multigrid 2 x V(2,2) (default)** | 0.444 ms, 1 920 fps | 2.50 ms, 386 fps | 6.37 ms, 153 fps |
+| learned net + 2 sweeps | 0.360 ms, 2 331 fps | 2.50 ms, 385 fps | 5.77 ms, 170 fps |
+| exact CG | 7.65 ms, 119 fps | 28.2 ms, 35 fps | 70.4 ms, 14 fps |
+
+The default at 128 cubed measured 1.91 ms (GPU) and 2.14 ms per pipelined step in the A/B below and 2.06 ms in the stage
+breakdown; the 2.50 ms of this table ran while other processes held the GPU at 32 percent.
 
 ![Simulation frame rate vs grid size](docs/images/charts/step_fps_vs_grid.png)
 
-Where the time goes at 128 cubed (multigrid, 2 cycles): projection 1.06 ms, velocity advection 0.20, species
-advection 0.225, forces 0.30, cell/face rebuild 0.30, gradient 0.14, divergence 0.03.
+Where the time goes at 128 cubed (multigrid, 2 cycles, each stage its own submit): projection solve 0.98 ms, velocity
+advection 0.21, species advection 0.23, forces (vorticity confinement) 0.17, cell/face rebuild 0.31, gradient with the
+max-velocity reduction 0.12, divergence 0.03.
 
 ![Stage breakdown at 128 cubed](docs/images/charts/stage_breakdown.png)
+
+### What a step costs the CPU, and the dispatch fusions of 2026-12-21
+
+`nf_final cpu` records one step through a counting encoder and times the CPU side of a pipelined loop (at most two
+submissions in flight). Interleaved A/B of the build before and after this pass, 3 rounds each, medians:
+
+| | gas 64 cubed | gas 128 cubed | liquid 64 cubed (0.57 M) | liquid 128 cubed (4.5 M) |
+|---|---|---|---|---|
+| dispatches per step | 82 -> 77 | 104 -> 98 | 158 -> 154 | 202 -> 196 |
+| CPU: record (`encode_step`) | 18 -> 17 us | 23 -> 22 us | 45 -> 44 us | 112 -> 109 us |
+| CPU: `finish` (wgpu validation, tracking, barriers) | 135 -> 133 us | 218 -> 198 us | 438 -> 430 us | 594 -> 568 us |
+| CPU: `submit` | 25 -> 24 us | 34 -> 34 us | 40 -> 40 us | 64 -> 73 us (noise) |
+| GPU per step (timestamps) | 0.58 -> 0.48 ms (best rounds) | 2.38 -> 1.91 ms | 2.47 -> 2.36 ms | 14.8 -> 14.4 ms |
+| pipelined wall per step | 0.66 -> 0.54 ms | 2.40 -> 2.14 ms | 3.33 -> 3.23 ms | 19.5 -> 19.3 ms |
+| loop: render + one step every frame | 472 -> 498 fps | 168 -> 174 fps | 208 -> 211 fps | 33 -> 33 fps |
+| loop: render every frame, sim 60 Hz | 749 -> 754 fps | 319 -> 326 fps | 554 -> 556 fps | 11 -> 11 fps |
+
+Synced timestamps at 64 cubed swing 2-3x with the GPU clock state; the pipelined row is the reliable one there. Every
+fusion kept the result bit for bit (13 fingerprinted cases, `nf_final fingerprint` / `fpcmp`); each is listed with what it
+saved in [`nf_solver/NOTES.md`](nf_solver/NOTES.md) ("Dispatch fusions"). The gain is mostly GPU time: the max-velocity
+reduction moved into the gradient kernel, the cell-centred velocity folded into the vorticity kernel (its 16 bytes per
+cell are gone), one coarsening dispatch per level pair, and a coarse solve that reads each thread's stencil once instead of
+on every one of its 64 half sweeps (projection 0.45 -> 0.34 ms at 64 cubed; 0.39 -> 0.32 ms in the liquid at 64 cubed).
+The liquid barely moves because particle-to-grid and grid-to-particle are most of its step (below).
+
+**What this measured about the old explanation.** The previous version of this section said the whole loop was limited by
+per-step CPU submission and driver cost. The measurement says otherwise: recording a step costs 17-110 us, `finish` and
+`submit` 0.15-0.65 ms, the loop keeps the CPU busy 0.3-1.0 ms per frame and otherwise waits for the GPU, and the sim alone
+runs within 10-30 percent of its GPU time. The gap between the "sum of GPU milliseconds" prediction and the measured loop
+came from the frame model timing the render on an empty field (its state blend had never run: 0.30 ms instead of
+1.4-3.6 ms on the real plume at 128 cubed); `nf_final frame` now fills the blend first. At 128 cubed the loop is limited by
+the volume render of the simulated field, then by the step. Built, measured and removed because they did not help: the
+bottom two multigrid levels in one workgroup, a red-black sweep pair in one dispatch, one dispatch for the three velocity
+components, and a binned (shared-memory) particle-to-grid; details in `nf_solver/NOTES.md`.
 
 ### Rendering (960x540, 1 sample per pixel, GPU ms)
 
@@ -206,13 +246,21 @@ At 1920x1080 the plume is 0.60 / 1.02 ms and the smoke ball 2.14 / 3.99 ms. Turn
 surface, foam, caustics, 96 shadow samples) costs 19 / 33 / 77 ms at 0.46 / 0.91 / 2.7 M, so it is for offline
 and cinematic use, not a 60 fps budget.
 
+These are procedural fields. The simulated plume costs more: 1.3 ms at 64 cubed and 3.2-3.6 ms at 128 cubed (extinction
+volume, `nf_final cpu`), 0.8 / 1.4-1.6 ms as the blended species field of the frame model, because the march does more
+work in the real plume's density.
+
 ![Render cost](docs/images/charts/render_cost.png)
 
 ### Liquid step
 
-FLIP sub-step, Faithful preset: 0.73 ms at 0.28 M particles, 1.0 ms at 0.48 M, 1.9 ms at 1.1 M, 3.3 ms at 2.2 M, 5.3 ms at
-3.8 M. Cost grows with particle count for the particle-to-grid and grid-to-particle passes and with cell count times
-projection cycles for pressure.
+FLIP sub-step, Faithful preset: 0.78 ms at 0.28 M particles, 1.1 ms at 0.48 M, 2.1 ms at 1.1 M, 3.9 ms at 2.2 M, 6.1 ms at
+3.8 M (this run's GPU was shared, see above; the earlier, quieter run measured 0.73 / 1.0 / 1.9 / 3.3 / 5.3 ms). Cost grows
+with particle count for the particle-to-grid and grid-to-particle passes and with cell count times projection cycles for
+pressure: at 3.8 M particles a sub-step is particle-to-grid 4.0 ms, grid-to-particle 2.5, grid 0.56, projection 0.63.
+Particle-to-grid is the largest single cost in the solver and is not improved here: accumulating each workgroup's
+particles in shared memory first (fixed-point sums, so exact) and spreading a cell's particles over different lanes both
+measured the same within noise.
 
 ![Liquid sub-step cost](docs/images/charts/liquid_substep.png)
 
@@ -224,21 +272,27 @@ present, so this is the engine-side cost only:
 
 | | sim 30 Hz | sim 60 Hz | sim 120 Hz |
 |---|---|---|---|
-| 128 cubed, Faithful | 386 fps | 297 fps | 229 fps |
-| 128 cubed, Faithful, render scale 0.5 | 608 | 524 | 429 |
-| 128 cubed, Fastest preset | 1 008 | 1 018 | 903 |
-| 128 cubed, Fastest, render scale 0.5 | 1 216 | 1 250 | 1 084 |
-| 64 cubed, Faithful | 912 | 785 | 714 |
-| 64 cubed, Faithful, render scale 0.5 | 1 544 | 1 440 | 1 323 |
-| 64 cubed, Fastest, render scale 0.5 | 1 760 | 1 694 | 1 605 |
+| 128 cubed, Faithful | 326 fps | 248 fps | 184 fps |
+| 128 cubed, Faithful, render scale 0.5 | 561 | 489 | 396 |
+| 128 cubed, Fastest preset | 839 | 848 | 758 |
+| 128 cubed, Fastest, render scale 0.5 | 1 108 | 1 119 | 964 |
+| 64 cubed, Faithful | 790 | 679 | 619 |
+| 64 cubed, Faithful, render scale 0.5 | 1 407 | 1 285 | 1 203 |
+| 64 cubed, Fastest | 1 112 | 1 065 | 963 |
+| 64 cubed, Fastest, render scale 0.5 | 1 613 | 1 540 | 1 480 |
+
+These are lower than the earlier pass (128 cubed Faithful was 386 / 297 / 229) because this run shared the GPU with 25-50
+percent load from other processes; the A/B above, under equal conditions, shows this pass's change: 0 to +5 percent.
 
 ![Frame rate model](docs/images/charts/frame_rate_model.png)
 
 **Honest reading.** A thousand frames per second is reachable, but not at 128 cubed with the physically faithful settings:
-that sits at 230-390 fps. It takes the Fastest preset, a half-resolution render, or a 64-cubed grid. Also note that
-adding up GPU milliseconds *over-predicts* the loop (for example 2 174 fps predicted against 386 measured): the loop is
-limited by per-frame CPU submission and driver cost, not GPU time. Reducing dispatch count and command-encoding cost per
-step is the next real lever and has not been done.
+that sits at 180-390 fps depending on the sim rate and on the load beside it. It takes the Fastest preset with a
+half-resolution render, or a 64-cubed grid. The loop is limited by GPU work, mostly the volume render of the simulated
+field (1.4-3.6 ms at 128 cubed) and then the step (about 2 ms), not by CPU submission (see "What a step costs the CPU"). The
+frame model's prediction (`predicted_fps` in the CSV, now from the render of the real field) is still about 2x above the
+measured loop at 128 cubed; the remaining gap is not explained yet (the render cost grows with the plume during the
+loop, and sim and render share the GPU).
 
 ## Settings: trade exactness for speed, opt in
 
@@ -251,23 +305,27 @@ plugs in here), `LiquidQuality` (particles per cell 4/8/16, FLIP ratio, substeps
 
 | preset | 64 cubed | 128 cubed | settings |
 |---|---|---|---|
-| Fastest | 0.42 ms | 2.00 ms | 1 V-cycle, active-tile culling, f16 reads, Euler tracing |
-| Fast | 0.32 ms | 1.75 ms | 1 V-cycle, Euler tracing |
-| Balanced | 0.33 ms | 1.80 ms | 1 V-cycle |
-| Faithful (default) | 0.52 ms | 2.31 ms | 2 V-cycles |
-| Max | 1.18 ms | 3.35 ms | 3 V-cycles, W-cycle, RK3 tracing |
+| Fastest | 0.38 ms | 2.02 ms | 1 V-cycle, active-tile culling, f16 reads, Euler tracing |
+| Fast | 0.28 ms | 1.59 ms | 1 V-cycle, Euler tracing |
+| Balanced | 0.29 ms | 2.18 ms (min 1.53) | 1 V-cycle |
+| Faithful (default) | 0.44 ms | 2.15 ms | 2 V-cycles |
+| Max | 0.91 ms | 3.40 ms | 3 V-cycles, W-cycle, RK3 tracing |
+
+(Plume, medians; the 128-cubed Balanced median carries spikes from other processes, its minimum is the better guide.)
 
 ![Presets](docs/images/charts/quality_presets.png)
 
-What the fast presets cost in accuracy: at 128 cubed on the plume, max divergence over max |D| is 0.011 for Faithful and 0.23
-for Balanced (0.33 Fastest). The saving comes from removing projection cycles (about 22-25 percent of the step each).
+What the fast presets cost in accuracy: at 128 cubed on the plume, max divergence over max |D| after the run is 8.3e-3 for
+Faithful, 0.56 for Balanced and 1.3 for Fastest (a single sample of a chaotic flow). The earlier run sampled 0.011 / 0.23 /
+0.33; this pass changes no solver result (fingerprints), so the difference predates it and was not traced. The saving comes
+from removing projection cycles.
 
 ![Divergence by preset](docs/images/charts/quality_presets_div.png)
 
-Several options did **not** pay off on our scenes, and we say so: with default thresholds active-tile culling is 9 percent
-*slower* on the dense plume (a 0.84 ratio with aggressive thresholds, and 1.44x on a sparse plume at 128 cubed in the unit
-benchmark), f16 reads showed no speed gain, lagged projection changes step time by 1-2 percent, and the Fastest preset is
-not always the fastest (Fast and Balanced measured cheaper at both sizes).
+Several options did **not** pay off on our scenes, and we say so: with default thresholds active-tile culling is 14-18
+percent *slower* on the dense plume (20 percent faster at 128 cubed with the speed test off and species threshold 1e-2,
+and 1.44x on a sparse plume in the unit benchmark), f16 reads range from 7 percent faster to 26 percent slower, lagged
+projection saves 2-10 percent, and the Fastest preset is not the fastest (Fast measured cheaper at both sizes).
 
 ![Opt-in options](docs/images/charts/quality_options.png)
 
@@ -342,8 +400,11 @@ All of these are tests that assert numbers (`cargo test --workspace --release`):
   The hero render look is far too slow for real time.
 * Colliders: spheres, boxes and capsules only (a ramp is a staircase), 16 colliders, 16 emitters, 4 species, 8 sub-steps.
 * The multigrid checkerboard case (1:100 in 8-cell blocks) needs W-cycles; V-cycles contract at 0.685.
-* GPU time is not exactly idle-GPU time (2-5 percent background load), and fps numbers are engine-side only (no window or present).
+* GPU time is not exactly idle-GPU time (2-5 percent background load in the earlier pass, 25-50 percent in the 2026-12-21 one), and fps numbers are engine-side only (no window or present).
 * The scattering network has not been compared to a reference path tracer.
 * Single training seed per network; differences of a few percent between network variants are within noise.
-* Reducing CPU submission cost per step (fewer dispatches) is the largest unrealised speed-up for very high frame rates.
-* GPU tests wait on the device with no timeout. Once, during the final run, `nf_render`'s test binary hung for about 15 minutes while the desktop shared the GPU; it passed in 4 s on rerun and in the full workspace run after that. Cause not found.
+* CPU submission is not what limits the loop (measured, "What a step costs the CPU"); the largest costs left are GPU work:
+  the volume render of the simulated field, the fine-level smoothing of the projection, and the liquid's particle-to-grid
+  and grid-to-particle passes (neither of the two particle-to-grid variants tried helped). Every speed figure here is from
+  one RTX 4090; a GPU whose L2 does not hold a 128-cubed level may rank the fusions differently (not measured).
+* GPU tests wait on the device with no timeout. Once, during the final run, `nf_render`'s test binary hung for about 15 minutes while the desktop shared the GPU; it passed in 4 s on rerun and in the full workspace run after that. Cause not found. In the 2026-12-21 runs its tests failed once each in the full workspace run (a timing assertion, then a wgpu panic in `box_transmittance_exact`) and passed 10 of 10 alone, twice; `nf_render` was not changed in that pass.

@@ -26,7 +26,7 @@ Colliders have one pose per sub-step (kinematic ones move by `velocity * dt`). `
 Gravity acts in full on liquid faces; densities enter only through beta (so 1:3 liquids layer).
 
 ## Bugs found in nf_solver (fixed, regression test `multigrid_contracts_with_interior_air`)
-`coarsen_label.wgsl` made a coarse cell FLUID when any child was FLUID. With interior AIR (free surface) the plain V(2,2) cycle then
+The coarse labels (then `coarsen_label.wgsl`, now the label half of `coarsen.wgsl`) made a coarse cell FLUID when any child was FLUID. With interior AIR (free surface) the plain V(2,2) cycle then
 multiplied the residual by ~10 per cycle (residual/|D| 0.07, 0.51, 4.8, 46, 448, 4.4e3 ...), so warm-started liquid steps exploded
 (q to 1e33 in 10 steps). `coarse_damp` 0.5 only slowed the growth. Fix (one line): AIR if any child is AIR. Now 1.7e-2, 2.6e-3, 5.9e-4,
 1.6e-4 ... (factor ~0.25 per cycle). The old behaviour is only reachable with interior AIR cells, so the gas scenes are unchanged

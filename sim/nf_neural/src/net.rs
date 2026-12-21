@@ -205,7 +205,7 @@ pub mod kern {
     }
 
     /// 3x3x3 conv (+ optional LeakyReLU). `w`: `[cout][cin][3][3][3]`.
-    pub fn conv3_fwd(input: &[f32], cin: usize, out: &mut [f32], cout: usize, d: [usize; 3], w: &[f32], b: &[f32], act: bool) {
+    pub fn conv3_fwd(input: &[f32], cin: usize, out: &mut [f32], _cout: usize, d: [usize; 3], w: &[f32], b: &[f32], act: bool) {
         let [nx, ny, nz] = d;
         let plane = nx * ny;
         out.par_chunks_mut(plane).enumerate().for_each(|(idx, o)| {
@@ -713,7 +713,7 @@ impl Net {
             return Err("bad magic".into());
         }
         let mut pos = 4usize;
-        let mut get = |pos: &mut usize| -> Result<usize, String> {
+        let get = |pos: &mut usize| -> Result<usize, String> {
             let s = b.get(*pos..*pos + 4).ok_or("truncated")?;
             *pos += 4;
             Ok(u32::from_le_bytes(s.try_into().unwrap()) as usize)

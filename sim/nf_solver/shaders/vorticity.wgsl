@@ -1,8 +1,14 @@
-@group(0) @binding(1) var<storage, read_write> vc: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read_write> om: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> uu: array<f32>;
+@group(0) @binding(2) var<storage, read_write> vv: array<f32>;
+@group(0) @binding(3) var<storage, read_write> ww: array<f32>;
+@group(0) @binding(4) var<storage, read_write> om: array<vec4<f32>>;
+// cell-centred velocity of cell c (clamped to the grid): the mean of its two faces per axis
 fn at(c: vec3<i32>, n: vec3<u32>) -> vec3<f32> {
-  let k = clamp(c, vec3<i32>(0), vec3<i32>(n) - vec3<i32>(1));
-  return vc[u32(k.x) + n.x * (u32(k.y) + n.y * u32(k.z))].xyz;
+  let k = vec3<u32>(clamp(c, vec3<i32>(0), vec3<i32>(n) - vec3<i32>(1)));
+  let i = k.x + n.x * (k.y + n.y * k.z);
+  let fx = k.x + (n.x + 1u) * (k.y + n.y * k.z);
+  let fy = k.x + n.x * (k.y + (n.y + 1u) * k.z);
+  return vec3<f32>(0.5 * (uu[fx] + uu[fx + 1u]), 0.5 * (vv[fy] + vv[fy + n.x]), 0.5 * (ww[i] + ww[i + n.x * n.y]));
 }
 @compute @workgroup_size(8, 8, 4)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {

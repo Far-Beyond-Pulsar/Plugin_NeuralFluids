@@ -3,10 +3,6 @@ use common::*;
 use nf_solver::kernels::Pipes;
 use nf_solver::*;
 
-fn layered(x: usize, y: usize, z: usize) -> f32 {
-    let _ = (x, z);
-    if y < 12 { 100.0 } else { 1.0 }
-}
 fn blobby(x: usize, y: usize, z: usize) -> f32 {
     let (fx, fy, fz) = (x as f32 - 16.0, y as f32 - 14.0, z as f32 - 16.0);
     if (fx * fx + fy * fy + fz * fz).sqrt() < 5.0 { return 0.0; } // solid ball

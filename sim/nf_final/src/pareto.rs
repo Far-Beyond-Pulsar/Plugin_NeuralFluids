@@ -8,7 +8,6 @@ use nf_core::GpuTimer;
 use nf_neural::net::Net;
 use nf_solver::neural::*;
 use nf_solver::*;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 #[derive(Clone)]

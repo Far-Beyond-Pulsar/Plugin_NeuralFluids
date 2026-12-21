@@ -68,8 +68,9 @@ step). Each cycle saved costs divergence (2.0e-3 -> 2.3e-2 at 64^3) and the plum
 
 - The divergence kernel, smoothing sweeps and the projection are not culled; the projection is the floor of a
   culled step (about 0.9-1.2 ms at 128^3).
-- No f16 master storage, no f16 multigrid coarse levels, no fused smoother (expected loss: halo coefficient
-  re-reads).
+- No f16 master storage, no f16 multigrid coarse levels, no fused smoother: a red-black sweep pair in one dispatch (8^3 tiles, the first colour recomputed on a one-cell
+  ring) was built and measured 1.8x slower per sweep pair at 128^3 on the 4090 (the level stays in its 72 MB L2), then
+  removed (`NOTES.md`, "Dispatch fusions").
 - A series (harmonic) coarse-beta variant was implemented and removed: layered 0.643 vs 0.183, checkerboard unchanged.
 - `Extrapolated` warm start, half-res solve and lagged projection are available but unhelpful in the measured scenes.
 - `sim_scale > 1` is a `ScaledFluid` wrapper, not an in-place option of `FluidSystem`; presets leave it at 1.

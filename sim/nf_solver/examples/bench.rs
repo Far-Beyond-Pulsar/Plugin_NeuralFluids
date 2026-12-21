@@ -38,8 +38,8 @@ fn main() {
             }
             let m = |f: fn(&StageTimes) -> f64| median(&mut rep.iter().map(f).collect());
             println!(
-                "{name:12} project {:7.3} ms | advect {:6.3} cells+faces {:6.3} forces {:6.3} maxvel {:6.3} | step total {:7.3} ms | div/|D| after 40 steps {:.2e} | dispatches {:?}",
-                m(|t| t.project_ms), m(|t| t.advect_ms), m(|t| t.cells_faces_ms), m(|t| t.forces_ms), m(|t| t.maxvel_ms), m(|t| t.total_ms), ratio, s.dispatch_counts()
+                "{name:12} project {:7.3} ms | advect {:6.3} cells+faces {:6.3} forces {:6.3} | step total {:7.3} ms | div/|D| after 40 steps {:.2e} | dispatches {:?}",
+                m(|t| t.project_ms), m(|t| t.advect_ms), m(|t| t.cells_faces_ms), m(|t| t.forces_ms), m(|t| t.total_ms), ratio, s.dispatch_counts()
             );
         }
         // confinement + viscosity extra stage

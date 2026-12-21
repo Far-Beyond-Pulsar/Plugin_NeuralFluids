@@ -16,25 +16,28 @@ timings are provisional because other agents use the GPU at the same time and no
 | `src/fluid.rs` | `FluidConfig`, `FluidSystem` (advection, forces, colliders, step, readbacks, timing) |
 | `src/scenes.rs` | `smoke_plume`, `hot_plume`, `rayleigh_taylor`, `gas_pour`, `vortex_ring`, `pillars`, `all()` |
 | `src/imgdump.rs` | slice PNGs (species colour, speed ramp, solids grey) |
-| `shaders/*.wgsl` | 36 kernels, listed below |
+| `shaders/*.wgsl` | the kernels listed below and their shared snippets (48 files) |
 | `tests/projection.rs`, `tests/fluid.rs` | 15 asserting tests |
 | `examples/dump_scenes.rs`, `examples/bench.rs` | images in `../out/nf_solver/<scene>.png`, benchmark |
 
 ## Kernels
 
-Projection: `divergence` (D, wall velocities included, masks q), `rbgs` (fused colour sweep, half-lattice
-dispatch so no lane idles), `jacobi` (damped, ping-pong), `residual`, `apply_dot` (A p fused with the p.Ap
-partial sums), `resid_restrict` (fine residual fused with restriction, also zeroes the coarse q), `prolong`
-(+ correction add), `coarsen_label`, `coarsen_beta`, `coarse_solve` (one workgroup, shared memory, 32-64 RB
-sweeps inside one dispatch), `grad` (all three components in one dispatch, optional velocity clamp),
-`sum_reduce`, `dot2`, `scalar` (single-workgroup finish of the partial sums + all PCG scalar logic on the
-GPU), `sub_mean`, `cg_update`, `cg_pupdate`, `fill`, `copy`.
+Projection: `divergence` (D, wall velocities included, masks q; also resets the max-speed word), `rbgs` (one
+colour, half-lattice dispatch so no lane idles), `jacobi` (damped, ping-pong), `residual`, `apply_dot` (A p
+fused with the p.Ap partial sums), `resid_restrict` (fine residual fused with restriction, also zeroes the
+coarse q), `prolong` (+ correction add), `coarsen` (dispatch k: coefficients of level k and labels of level
+k + 1, both read only the labels of level k), `coarse_solve` (one workgroup, q in shared memory, each thread's
+stencil read once into registers, 32-64 RB sweeps inside one dispatch), `grad` (all three components in one
+dispatch, optional velocity clamp, and the max |velocity| of the values it writes: workgroup reduce + one
+atomicMax), `sum_reduce`, `dot2`, `scalar` (single-workgroup finish of the partial sums + all PCG scalar logic
+on the GPU), `sub_mean`, `cg_update`, `cg_pupdate`, `fill`, `copy`.
 Solver: `advect_vel` (per component at its own staggered position, RK2 trace, SL or MacCormack pass 2 with
-min/max limiter), `advect_scalar` (all 4 species as one vec4), `sum4`/`scalar4`/`rescale` (species mass
-fix), `maxvel` (workgroup reduce + one atomicMax per workgroup), `cell_update` (collider rasterisation to
-labels, emitters, dissipation, density / viscosity / extinction per cell), `faces` (beta, wall
-velocities, buoyancy, emitter velocity, all three axes in one dispatch), `centervel`, `vorticity`, `confine`,
-`viscosity` (one Jacobi iteration of the implicit diffusion per axis).
+min/max limiter), `advect_scalar` (all 4 species as one vec4), `sum4`/`scalar4`/
+`rescale` (species mass fix), `maxvel` (only for a lagged step whose projection did not run), `cell_update`
+(collider rasterisation to labels, emitters, dissipation, density / viscosity / extinction per cell), `faces`
+(beta, wall velocities, buoyancy, emitter velocity, all three axes in one dispatch), `vorticity` (cell-centred
+velocity from the faces, curl and |curl|), `confine`, `viscosity` (one Jacobi iteration of the implicit
+diffusion per axis).
 
 Every step is ONE command encoder and one submit, no readback in the hot path (the CFL max-velocity read is
 the only readback, and only when `substeps = None`). Parameters of all dispatches of a module are written once
@@ -43,10 +46,39 @@ per encode into a dynamic-offset uniform arena (one `write_buffer`), bind groups
 ## Per-step pass (dispatch) count
 
 Open domain, defaults (velocity SL, species MacCormack), no confinement / viscosity, 1 sub-step:
-advection 5 (+3 per sub-step and +2 per step for the species mass fix, closed domains only), cells+faces 2,
-max-velocity 2, projection: Jacobi(20) 22, RBGS(20) 42, MG 1xV(2,2) 39 (64^3) / 51 (128^3), MG 2xV(2,2) 70 / 92,
-MG 4xV(2,2) 132 / 174, Exact 1246 / 1558 (fixed 30 PCG iterations, device-side done flag turns them into
-no-ops after convergence). Vorticity confinement +3, viscosity +3 per iteration + 3 copies.
+advection 5 per sub-step (+2 per step and +3 per sub-step for the species mass fix, closed domains only),
+cells+faces 2, projection: Jacobi(20) 22, RBGS(20) 42, MG 1xV(2,2) 37 (64^3) / 48 (128^3), MG 2xV(2,2) 68 / 89,
+MG 4xV(2,2) 130 / 171, Exact about 1240 / 1550 (fixed 30 PCG iterations, device-side done flag turns them into
+no-ops after convergence). Vorticity confinement +2, viscosity +3 per iteration + 3 copies. The plume scene (with
+confinement) records 77 dispatches per step at 64^3 and 98 at 128^3 (82 and 104 before the fusions of
+2026-12-21, below).
+
+### Dispatch fusions (2026-12-21) and what was measured
+
+Each keeps the result bit for bit (checked with `nf_final fingerprint` / `fpcmp` against the previous build on 13
+cases: every projection kind, W-cycle with the early-out gate, half-resolution solve, culled + f16 advection,
+RK3, MacCormack / BFECC, a closed singular box, two liquids):
+
+| change | dispatches per plume step | measured (RTX 4090) |
+|---|---|---|
+| `grad` reduces the max velocity (no `fill` + `maxvel`) | -2 | |
+| `vorticity` computes the cell-centred velocity itself (no `centervel`, no 16 B/cell `vc` buffer) | -1 | forces 0.30 -> 0.18 ms at 128^3 |
+| `coarsen`: one dispatch per level pair | -3 (128^3) / -2 (64^3) | |
+| `coarse_solve` reads each thread's stencil once (was: labels, coefficients and the cell index on every one of its 64 half sweeps) | 0 | projection 0.445 -> 0.338 ms (64^3), 1.16 -> 1.09 ms (128^3) |
+
+Tried and removed (no gain, measured):
+* `advect_vel` for the three components in one dispatch (one thread per grid node): -2 dispatches per sub-step and
+  bit-identical (with the axis as a runtime loop; three calls with constant axes differed in the last bits, up to 1e-6
+  relative after 40 steps), but the advection stage got slower: 0.42 -> 0.49 ms at 128^3 in 3 of 3 interleaved rounds.
+* the bottom of the V-cycle (the 16^3 level and the coarsest) in ONE workgroup: -20 dispatches per step, but one
+  SM doing 4096 cells is latency bound: +0.16 ms per step at 64^3 (pipelined 0.60 -> 0.76 ms).
+* a red-black sweep PAIR in one dispatch (8^3 tile, the first colour recomputed on a one-cell ring in shared
+  memory): -16 dispatches per cycle, but 1.8x slower per sweep pair at 128^3 (0.051 -> 0.09 ms): the level stays in
+  the 4090's 72 MB L2, so the second pass costs little and the ring recomputation more. It may pay on a GPU whose L2
+  does not hold the level (not measured).
+* binned P2G in the liquid (shared-memory accumulation per 128 particles when their footprint fits 360 cells; integer
+  sums, so exact) and spreading a cell's particles over different lanes: P2G unchanged within noise (4.4-4.8 ms at
+  4.5 M particles either way).
 
 ## Conventions that differ from or refine DESIGN.md (contract issues)
 
@@ -198,4 +230,4 @@ and a spurious sheet below the sphere in the plume, so the **default velocity sc
   path (outside = AIR); no test with interior AIR labels (the liquid crate will exercise it).
 * 1D dispatches are limited to 65535 workgroups (<= 16.7 M cells); coarsest level must be <= 512 cells (true by
   construction).
-* Not a Helio / rendering change; `helio-architecture` skill not loaded.
+* The 2026-12-21 performance pass loaded the `helio-architecture` skill (the solver is built into the plugin's Helio pass): see "Dispatch fusions" above.
