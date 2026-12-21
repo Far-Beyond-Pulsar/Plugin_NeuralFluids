@@ -17,7 +17,12 @@ fn validates(source: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
 
 #[test]
 fn row_sizes_match_the_shader_and_the_join() {
-    assert_eq!(std::mem::size_of::<NeuralFluidsVolumeRow>(), 28 * 4);
+    assert_eq!(std::mem::size_of::<NeuralFluidsVolumeRow>(), 44 * 4);
+    let row = include_str!("../shaders/neural_fluids_volume_row.wgsl");
+    // Six vec4s before the sim block (the matrix's three, albedo, emission,
+    // extent), then the sim block's four.
+    assert_eq!(row.matches("vec4<f32>").count(), 10);
+    assert_eq!(std::mem::size_of::<crate::NeuralFluidsSimRow>(), 16 * 4);
     assert_eq!(
         crate::scene_rows::VOLUME_SOURCE_ROW_BYTES,
         16 + std::mem::size_of::<NeuralFluidsVolumeRow>() as u64
@@ -99,64 +104,27 @@ fn the_obstacle_placement_validates() {
 }
 
 #[test]
-fn the_sim_shader_validates() {
-    validates(
-        include_str!("../shaders/neural_fluids_sim.wgsl"),
-        &[crate::VOLUME_ROW_SNIPPET],
-    );
+fn the_band_shader_validates() {
+    validates(include_str!("../shaders/neural_fluids_band.wgsl"), &[]);
 }
 
 #[test]
-fn the_liquid_shader_validates() {
-    validates(crate::LIQUID_SHADER, &[crate::VOLUME_ROW_SNIPPET]);
-}
-
-#[test]
-fn the_liquid_constants_match_the_crate() {
-    for (name, value) in [
-        ("MAX_NEIGHBOURS", crate::MAX_NEIGHBOURS),
-        ("PBF_ITERATIONS", crate::PBF_ITERATIONS),
-        ("MAX_SPLAT_RADIUS", crate::MAX_SPLAT_RADIUS),
-        ("MAX_SIM_VOLUMES", crate::MAX_SIM_VOLUMES),
-        ("MAX_OBSTACLES", crate::MAX_OBSTACLES),
+fn sim_constants_match_the_march() {
+    for line in [
+        format!("const MAX_SIM_VOLUMES: u32 = {}u;", crate::MAX_SIM_VOLUMES),
+        format!("const SIMULATED_SHAPE_KEY: u32 = {:#x}u;", crate::SIMULATED_SHAPE_KEY),
+        format!("const LIQUID_SHAPE_KEY: u32 = {:#x}u;", crate::LIQUID_SHAPE_KEY),
     ] {
-        let line = format!("const {name}: u32 = {value}u;");
-        assert!(crate::LIQUID_SHADER.contains(&line), "missing `{line}`");
-    }
-    let grid = format!("const MAX_GRID_SIDE: i32 = {};", crate::MAX_GRID_SIDE);
-    assert!(crate::LIQUID_SHADER.contains(&grid), "missing `{grid}`");
-    assert!(crate::LIQUID_SHADER.contains(&format!(
-        "const LIQUID_SHAPE_KEY: u32 = {:#x}u;",
-        crate::LIQUID_SHAPE_KEY
-    )));
-    // The advection simulation and the march both skip or read the liquid
-    // marker, so both declare it.
-    let key = format!(
-        "const LIQUID_SHAPE_KEY: u32 = {:#x}u;",
-        crate::LIQUID_SHAPE_KEY
-    );
-    for source in [
-        include_str!("../shaders/neural_fluids_sim.wgsl"),
-        crate::MARCH_SHADER,
-    ] {
-        assert!(source.contains(&key), "missing `{key}`");
+        assert!(crate::MARCH_SHADER.contains(&line), "missing `{line}`");
     }
 }
 
 #[test]
-fn sim_constants_match_the_crate_in_both_shaders() {
-    for source in [
-        crate::MARCH_SHADER,
-        include_str!("../shaders/neural_fluids_sim.wgsl"),
-    ] {
-        assert!(source.contains(&format!(
-            "const MAX_SIM_VOLUMES: u32 = {}u;",
-            crate::MAX_SIM_VOLUMES
-        )));
-        assert!(source.contains(&format!(
-            "const SIMULATED_SHAPE_KEY: u32 = {:#x}u;",
-            crate::SIMULATED_SHAPE_KEY
-        )));
+fn the_band_params_match_the_shader() {
+    // dims vec4, side, mode, scale, max_value: 32 bytes.
+    let source = include_str!("../shaders/neural_fluids_band.wgsl");
+    for field in ["dims: vec4<u32>", "side: u32", "mode: u32", "scale: f32", "max_value: f32"] {
+        assert!(source.contains(field), "missing `{field}`");
     }
 }
 
@@ -269,114 +237,3 @@ fn the_shader_network_matches_the_cpu() {
     }
 }
 
-/// The liquid solver on a real device: the particles stay in their box,
-/// gravity settles them, and the splat deposits mass. Skips without a GPU
-/// adapter.
-#[test]
-fn the_liquid_solver_keeps_its_particles_in_the_box_and_settles() {
-    let instance = wgpu::Instance::default();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        eprintln!("no GPU adapter: skipped");
-        return;
-    };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-    use wgpu::BufferUsages as U;
-    let buffer = |size: u64, usage| {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size,
-            usage,
-            mapped_at_creation: false,
-        })
-    };
-    // One liquid row: a 2 m box (half extents 1), identity transform.
-    let row = NeuralFluidsVolumeRow {
-        inv: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
-        enabled: 1,
-        shape_key: crate::LIQUID_SHAPE_KEY,
-        density: 1.0,
-        anisotropy: 0.2,
-        albedo: [1.0; 4],
-        emission: [0.0; 4],
-        extent: [1.0, 1.0, 1.0, 1.0],
-    };
-    let rows = buffer(112, U::STORAGE | U::COPY_DST);
-    queue.write_buffer(&rows, 0, bytemuck::bytes_of(&row));
-    // One unplaced obstacle row: strength 0, no colliders in this test.
-    let obstacles = buffer(80, U::STORAGE | U::COPY_DST);
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: 32,
-            height: 32,
-            depth_or_array_layers: 32,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::STORAGE_BINDING,
-        view_formats: &[],
-    });
-    let view = tex.create_view(&Default::default());
-    let count = 4096u32;
-    let mut slot = None;
-    crate::liquid::ensure(
-        &mut slot,
-        &device,
-        32,
-        1,
-        &[0],
-        count,
-        0.35,
-        &rows,
-        &obstacles,
-        [view.clone(), view.clone()],
-    );
-    // One step spawns; read the settled-start centre of mass, then step on.
-    crate::liquid::step(&mut slot, &device, &queue, 1.0 / 60.0, 0.1, 0.35, 1.0, 0, 32, 1);
-    let read = |buf: &wgpu::Buffer, len: u64| -> Vec<u8> {
-        let staging = buffer(len, U::MAP_READ | U::COPY_DST);
-        let mut cmds = device.create_command_encoder(&Default::default());
-        cmds.copy_buffer_to_buffer(buf, 0, &staging, 0, len);
-        queue.submit([cmds.finish()]);
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        staging.slice(..).get_mapped_range().expect("mapped").to_vec()
-    };
-    let com_start = {
-        let l = slot.as_ref().unwrap();
-        let (bands, _) = l.parts();
-        let data = read(&bands[0].pos_a, count as u64 * 16);
-        let xs: &[[f32; 4]] = bytemuck::cast_slice(&data);
-        xs.iter().map(|p| p[1]).sum::<f32>() / xs.len() as f32
-    };
-    for _ in 1..120 {
-        crate::liquid::step(&mut slot, &device, &queue, 1.0 / 60.0, 0.1, 0.35, 1.0, 0, 32, 1);
-    }
-    let mass = {
-        let l = slot.as_ref().unwrap();
-        let (bands, splat) = l.parts();
-        let data = read(&bands[0].pos_a, count as u64 * 16);
-        let xs: &[[f32; 4]] = bytemuck::cast_slice(&data);
-        for p in xs {
-            for k in 0..3 {
-                assert!(p[k].is_finite(), "{p:?}");
-                assert!(p[k] >= -0.02 && p[k] <= 2.02, "particle left the box: {p:?}");
-            }
-        }
-        let com_end = xs.iter().map(|p| p[1]).sum::<f32>() / xs.len() as f32;
-        assert!(
-            com_end < com_start - 0.2,
-            "gravity did not settle the liquid: {com_start} -> {com_end}"
-        );
-        let splat_data = read(splat, 32 * 32 * 32 * 4);
-        let voxels: &[i32] = bytemuck::cast_slice(&splat_data);
-        let mass: f32 = voxels.iter().map(|&v| v as f32).sum::<f32>() / 4096.0;
-        assert!(mass.is_finite() && mass > 0.0, "the splat deposited nothing");
-        mass
-    };
-    assert!(mass > 0.0);
-}

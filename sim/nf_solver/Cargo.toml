@@ -1,0 +1,22 @@
+[package]
+name = "nf_solver"
+version = "0.1.0"
+# No workspace inheritance: also a member of the engine's workspace (see nf_core).
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[features]
+# The standalone workspace's extras: the learned projection (nf_neural: its network, CPU reference and
+# training data, rayon), the demonstration scenes, PNG slice dumps, projection-case dumps, blocking readbacks
+# and GPU timing. An engine builds the solver without them (`default-features = false`): one step recorded
+# into the host's encoder, nothing that waits on the GPU.
+default = ["standalone"]
+standalone = ["nf_core/standalone", "dep:nf_neural", "dep:image"]
+
+[dependencies]
+nf_core = { path = "../nf_core", default-features = false }
+nf_neural = { path = "../nf_neural", optional = true }
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif"], optional = true }

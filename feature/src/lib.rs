@@ -12,8 +12,8 @@
 pub mod feature;
 mod pass;
 pub mod presets;
-pub mod liquid;
 mod rng;
+pub mod sim;
 pub mod scene_rows;
 pub mod settings;
 pub mod shapes;
@@ -32,30 +32,20 @@ pub const NEURAL_FLUIDS_VOLUMES: &str = "neural_fluids_volumes";
 /// Graph key of the placed obstacle rows.
 pub const NEURAL_FLUIDS_OBSTACLES: &str = "neural_fluids_obstacles";
 
-/// The shape key a simulated volume's row carries: its density comes from the
-/// simulation's texture, not the atlas (`shaders/neural_fluids_march.wgsl` and
-/// `neural_fluids_sim.wgsl` declare the same; tests read them from the sources).
+/// The shape key a simulated (gas) volume's row carries: its density is the
+/// fluid solver's ([`sim`]) band of the density texture, not the atlas
+/// (`shaders/neural_fluids_march.wgsl` declares the same; a test reads it).
 pub const SIMULATED_SHAPE_KEY: u32 = 0xffff_fffe;
-/// The shape key a liquid volume's row carries: its density comes from the
-/// particle simulation's splat into the band (`neural_fluids_liquid.wgsl`
-/// declares the same; a test reads it from the source).
+/// The shape key a liquid volume's row carries: its density is the liquid
+/// solver's ([`sim`]) band, read like a simulated one's.
 pub const LIQUID_SHAPE_KEY: u32 = 0xffff_fffd;
-/// The liquid solver's bounds, mirrored by `shaders/neural_fluids_liquid.wgsl`
-/// (a test reads them from the source): the neighbour walk stops here, the
-/// splat gathers this many voxels around a particle, and the density
-/// constraint runs this many passes per frame.
-pub const MAX_NEIGHBOURS: u32 = 64;
-pub const PBF_ITERATIONS: u32 = 2;
-pub const MAX_SPLAT_RADIUS: u32 = 2;
-/// The neighbour grid's cells per axis (the host sizes the grid for this many
-/// cubed; a test reads it from the shader's source).
-pub const MAX_GRID_SIDE: i32 = 48;
 
 // The shader's bounds (`shaders/neural_fluids_march.wgsl` declares the same; a
 // test reads them from the source).
 pub const MAX_VOLUMES: u32 = 64;
-/// Obstacle rows the simulation reads (placed colliders beyond these are not
-/// displaced around).
+/// Obstacle rows the join places (placed colliders beyond these are not
+/// walls to the simulations; each solver takes at most 16 of them, those that
+/// reach its box).
 pub const MAX_OBSTACLES: u32 = 64;
 /// Simulation bands: simulated volumes beyond these hold no medium. A volume's
 /// band is its row's index.
@@ -70,8 +60,9 @@ pub const MAX_LIGHT_SCAN: u32 = 256;
 /// trained at (its probe mips cover the same physical scales).
 pub const SHAPE_SIDE: u32 = 128;
 
-/// One neural fluids volume (28 words): the frame-to-box transform (the frame's
-/// space into `[-1, 1]^3`), then its medium.
+/// One neural fluids volume (44 words): the frame-to-box transform (the frame's
+/// space into `[-1, 1]^3`), its medium, then what a simulated or liquid
+/// volume simulates ([`NeuralFluidsSimRow`], zero for the others).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct NeuralFluidsVolumeRow {
@@ -89,6 +80,30 @@ pub struct NeuralFluidsVolumeRow {
     pub emission: [f32; 4],
     /// Half extents in metres, w the light intensity multiplier.
     pub extent: [f32; 4],
+    /// The simulation's authoring (read on the CPU by [`sim`]; the march
+    /// skips it).
+    pub sim: NeuralFluidsSimRow,
+}
+
+/// What a simulated or liquid volume simulates (16 words), from its component.
+/// Positions are in the volume's own `[-1, 1]^3`, directions along its own
+/// axes, sizes in metres.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct NeuralFluidsSimRow {
+    /// x the medium's density (a gas: relative to the ambient air, below 1
+    /// rises; a liquid: kg per cubic metre), y its kinematic viscosity (m^2/s),
+    /// z its decay per second (a gas), w the vorticity confinement (a gas, 0: off).
+    pub medium: [f32; 4],
+    /// xyz the emitter's centre, w its radius in metres (0: no emitter).
+    pub emitter: [f32; 4],
+    /// xyz the emitter's velocity in metres per second, w its rate (a gas: how
+    /// fast it fills its sphere, per second; a liquid: unused, the stream's
+    /// flux follows its speed).
+    pub emitter_velocity: [f32; 4],
+    /// x the fraction of the box's height filled at the start, y 1 when the
+    /// box's top is open (gas leaves, liquid spills), zw zero.
+    pub domain: [f32; 4],
 }
 
 impl Default for NeuralFluidsVolumeRow {
@@ -106,6 +121,7 @@ impl Default for NeuralFluidsVolumeRow {
             albedo: [0.9, 0.9, 0.9, 1.0],
             emission: [0.0; 4],
             extent: [1.0, 1.0, 1.0, 1.0],
+            sim: NeuralFluidsSimRow::default(),
         }
     }
 }
@@ -153,8 +169,6 @@ pub const NEURAL_FLUIDS_OBSTACLE_ROWS: helio_core::BufferContract<NeuralFluidsOb
 pub(crate) const MARCH_SHADER: &str = include_str!("../shaders/neural_fluids_march.wgsl");
 #[cfg(test)]
 pub(crate) const MLP_SHADER: &str = include_str!("../shaders/neural_fluids_mlp.wgsl");
-#[cfg(test)]
-pub(crate) const LIQUID_SHADER: &str = include_str!("../shaders/neural_fluids_liquid.wgsl");
 
 /// The network's shader, included by the march.
 pub const MLP_SNIPPET: helio_core::shader::ShaderSnippet =

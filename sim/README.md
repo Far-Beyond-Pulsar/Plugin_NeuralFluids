@@ -1,0 +1,349 @@
+# Neural Fluids solver
+
+A real-time, GPU-resident fluid simulator and renderer for generic fluids: smoke and gases, mixtures of
+fluids with different densities, and free-surface liquids with different densities and viscosities. It
+runs headless (compute shaders only, no window), is built on wgpu 30 and WGSL, and lives in this
+directory as its own small Cargo workspace (`sim/`, builds in seconds, no engine needed).
+
+Everything in the GIFs and charts below comes from this code: every frame is a real simulation step
+rendered by the crate's own renderer, and every number was measured by a program in this directory
+(`nf_final`) on an RTX 4090 / Ryzen 9 9950X3D. Nothing here is a mock-up.
+
+> **Read this first: where "neural" earns its place and where it does not.**
+> The simulation core is a classic, carefully optimised grid solver (multigrid pressure projection).
+> We built and trained the learned components, measured them against that core on real solver
+> states, and report what happened:
+>
+> | learned component | verdict (measured) |
+> |---|---|
+> | **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
+> | **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](nf_upres/RESULTS.md) | Helps a little: about 12 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Opt-in. |
+> | **Learned multiple-scattering network** (12-16-16-2 MLP from the earlier plugin, in the volume renderer) | Used as is; GPU/CPU parity tested, on/off switch measured (15-35 percent of render time). No comparison to a reference path tracer exists yet. |
+>
+> The default configuration is therefore the fast, accurate classical path; the learned parts are
+> settings you can turn on, each with its measured cost and error.
+
+## Gallery
+
+All 480x270 loops are real simulations. Gas scenes run on 96-128 cubed grids with the Faithful preset; liquids are
+GPU FLIP with 1.5-4.5 million particles.
+
+| | |
+|---|---|
+| ![plume](docs/images/anim/plume_sphere.gif)<br>**Smoke plume flowing around a sphere** | ![rt](docs/images/anim/rayleigh_taylor.gif)<br>**Two-fluid Rayleigh-Taylor mixing (slow motion, orbiting camera)** |
+| ![pour](docs/images/anim/gas_pour.gif)<br>**Heavy gas pouring down steps and through pillars** | ![pillars](docs/images/anim/pillar_wind.gif)<br>**Wind through a grid of pillars** |
+| ![hot](docs/images/anim/hot_plume_box.gif)<br>**Hot buoyant plume rolling up past a box** | ![rings](docs/images/anim/vortex_rings.gif)<br>**Two vortex rings colliding** |
+| ![wake](docs/images/anim/sphere_wake.gif)<br>**A sphere dragged through smoke (moving collider)** | |
+
+### Liquids: splashing over, around and through things
+
+| | |
+|---|---|
+| ![waterfall](docs/images/anim/hero_waterfall_rocks.gif)<br>**Waterfall over rocks into a pool (3.5 M particles)** | ![splash](docs/images/anim/hero_ball_splash.gif)<br>**Ball dropped into a pool: crown and rebound jet (4.5 M)** |
+| ![dam](docs/images/anim/hero_dam_pillars_ramp.gif)<br>**Dam break through a pillar field and up a ramp (1.5 M)** | ![grate](docs/images/anim/hero_grate_pour.gif)<br>**Water poured through a grating (2.0 M)** |
+| ![slosh](docs/images/anim/hero_slosh_tank.gif)<br>**Sloshing tank with obstacles (4.5 M)** | ![wave](docs/images/anim/hero_wave_column.gif)<br>**A wave wrapping two columns (1.9 M)** |
+| ![layers](docs/images/anim/hero_layers.gif)<br>**Honey, water and oil, stirred by a falling ball (4.4 M)** | |
+
+### Debug views
+
+Every scene can also render a panel view straight from the solver state: the lit render beside speed,
+vorticity, pressure, divergence and density slices, with colour bars and a stats strip.
+
+![Rayleigh-Taylor debug view](docs/images/anim/rayleigh_taylor_debug.gif)
+
+| | |
+|---|---|
+| ![](docs/images/anim/hero_waterfall_rocks_debug.gif) | ![](docs/images/anim/hero_ball_splash_debug.gif) |
+
+Stills: [Rayleigh-Taylor](docs/images/debug/rayleigh_taylor_debug_0099.png) ·
+[plume](docs/images/debug/plume_sphere_debug_0099.png) ·
+[waterfall](docs/images/debug/hero_waterfall_rocks_debug_070.png) ·
+[splash](docs/images/debug/hero_ball_splash_debug_030.png). The captions, grids, particle counts and step costs for
+every image are in [`docs/images/MANIFEST.md`](docs/images/MANIFEST.md).
+
+## What is in the box
+
+| crate | what |
+|---|---|
+| [`nf_core`](nf_core) | headless wgpu device, buffers, read-back, GPU timestamp timer |
+| [`nf_solver`](nf_solver) | MAC-grid solver: species mixtures, advection, colliders, projection (Jacobi, red-black Gauss-Seidel, multigrid V/W, exact PCG, neural), quality settings, scenes |
+| [`nf_liquid`](nf_liquid) | FLIP/PIC particle liquid on the same grid and projection, emitters, species, hero scenes |
+| [`nf_render`](nf_render) | headless renderer: volume march with the learned scattering network, particle liquid surface, colliders, sky, PNG/GIF |
+| [`nf_neural`](nf_neural) | CPU trainer for the pressure network (operator, CG ground truth, datasets, backprop, Adam) |
+| [`nf_upres`](nf_upres) | learned conservative detail upscaler: data generation, training, GPU kernel |
+| [`nf_report`](nf_report) | chart library (SVG + PNG), GIF assembly |
+| [`nf_showcase`](nf_showcase), [`nf_final`](nf_final) | the gas showcase scenes with debug views; the final benchmark and asset pass |
+
+Design contract and conventions: [`DESIGN.md`](DESIGN.md). Every crate has its own `NOTES.md`/`RESULTS.md`
+with the iteration log and the limitations found.
+
+## How it works
+
+### Grid and fluids
+
+* A staggered (MAC) grid: velocities on cell faces, everything else at cell centres. Cell labels are
+  AIR (pressure fixed at zero: free surface or open boundary), FLUID, SOLID.
+* **Generic fluids.** A fluid description has up to four species, each with its own density, viscosity,
+  extinction, colour and dissipation, plus the ambient gas. Cells hold species volume fractions;
+  the cell density is their mixture. Gravity acts uniformly and the *variable-density* pressure
+  projection does the rest, so heavy fluid sinks through light fluid, layers settle, and smoke lighter
+  or heavier than air rises or pours, with no per-fluid special cases.
+* **Colliders** are analytic spheres, boxes and capsules, static or moving; faces touching a collider carry
+  its velocity (free slip), so flow wraps around obstacles and a dragged sphere leaves a wake.
+* Advection is MacCormack with a min/max limiter for species and semi-Lagrangian for velocity (the
+  default; velocity MacCormack gave grid-scale stripes in our plume scene), with CFL sub-stepping.
+  BFECC, RK3 tracing and limited cubic are opt-in options.
+
+### Pressure projection
+
+The projection solves `A q = D` for the variable-coefficient Poisson problem (`q = dt/dx * p`, face
+coefficients `beta = rho_ref/rho_face`, zero on walls). The default is a geometric multigrid V-cycle
+(two cycles, warm-started from the previous step), with red-black Gauss-Seidel and Jacobi smoothing, W-cycles
+for hard coefficient patterns, and an exact CG solver used as ground truth in the tests.
+
+Measured per-cycle multigrid convergence factors:
+
+| case | V(2,2) | W (1 level) | W (2 levels) |
+|---|---|---|---|
+| constant coefficient | 0.165 | 0.109 | |
+| layered 1:100 | 0.183 | 0.153 | |
+| checkerboard 1:100 of 8-cell blocks | 0.685 | 0.262 | 0.150 |
+
+![Multigrid convergence](docs/images/charts/mg_convergence.png)
+
+### Liquids (FLIP)
+
+Particles carry position, velocity and a species id. Each step: particles to grid with fixed-point atomic
+scatter, label building (FLUID where particles are, AIR elsewhere), gravity, per-species viscosity (implicit
+Jacobi diffusion for thick liquids), the same projection with AIR cells as the free surface, velocity
+extrapolation into air, grid back to particles (FLIP blend, default 0.97), RK2 advection with collider
+collision, and a density-correction push that prevents volume loss and clumping. Emitters recycle a
+particle pool. Liquids of different density layer through the splatted cell density.
+
+### Rendering
+
+Compute-only. Volumes are ray-marched with shadow marching, a Henyey-Greenstein phase function and the
+learned multiple-scattering network added on top of single scattering. Liquids are splatted from the
+particles into a smooth field and ray-marched as an iso-surface with Fresnel, one refraction/reflection bounce,
+depth-dependent absorption, foam and spray, sun glints and an approximate ground caustic. The
+approximations are stated in [`nf_render/NOTES.md`](nf_render/NOTES.md).
+
+## The neural parts, measured
+
+### Learned pressure projection
+
+A fully convolutional 3D U-Net (4 levels, 3x3x3 convolutions, 39.6 k parameters, 3 480 multiply-adds per
+cell) predicts the pressure from the divergence, the face coefficients, the cell labels and the previous
+step's pressure; a few Gauss-Seidel sweeps polish it. It was trained from scratch in pure Rust on the
+CPU against conjugate-gradient ground truth (supervised loss plus residual loss), then fine-tuned on 414
+projection states dumped from the real gas and liquid solver. The GPU kernel matches the CPU reference to 7.5e-6
+(budget net) and 2.6e-5 (large net).
+
+Result on real solver states: **it loses to multigrid at equal GPU time.** At 128 cubed the net alone costs about
+1 ms; one multigrid V-cycle costs less and leaves less error. The learned nets we tried in round 2 (470 to 3 588
+multiply-adds per cell, with a residual input channel) at best match one V-cycle of accuracy at similar cost.
+
+![Projection accuracy vs cost at 128 cubed](docs/images/charts/projection_pareto_div_128.png)
+
+The net does win in one regime: synthetic cases with 1000:1 density contrast, where net plus one V-cycle beats two
+V-cycles at the same time. Real states in our scenes reach a density ratio of about 3, so they never get there. If your
+content has extreme contrast, `ProjectionKind::Neural` is there to try. Full tables, failure modes and the
+training setup: [`nf_neural/RESULTS.md`](nf_neural/RESULTS.md), [`nf_solver/NEURAL_RESULTS.md`](nf_solver/NEURAL_RESULTS.md).
+
+### Learned detail upscaler
+
+Simulate coarse, reconstruct finer for rendering. The network predicts a residual over a cubic baseline from
+the coarse density (and velocity), then each coarse cell's children are rescaled so their mean equals the coarse
+value exactly (mass is conserved to rounding), clamped non-negative and zero inside solids.
+
+* On held-out nudged pairs the shipped 2x net is about 12 percent below cubic L1 error; the gain is concentrated in
+  sharp wind-pillar scenes (-69 percent) and is 1-5 percent on smoke, hot plumes and vortex rings; it is worse on
+  Rayleigh-Taylor (+1.9 percent).
+* Against an independent high-resolution run it restores more of the energy above the coarse grid's Nyquist (0.75 of
+  the true amount versus 0.64 for cubic) but not the true spectral slope. It cannot recreate fine curls the coarse
+  simulation never contained: the detail it adds is statistically plausible, not physically derived.
+* Cost on the GPU: 1.6 ms (64 to 128, shipped 2x), 0.74 ms (32 to 128, shipped 4x); a cheaper 2x net costs 0.57 ms.
+  Frame-to-frame change is about 4 percent higher than cubic.
+
+![Upscaler error vs cost](docs/images/charts/upscaler_pareto.png)
+
+So: a small opt-in quality bonus, not the way to a thousand frames per second. Details: [`nf_upres/RESULTS.md`](nf_upres/RESULTS.md).
+
+## Performance
+
+All numbers: RTX 4090, release build, GPU timestamps for stage times, pipelined submits for fps, median of at least
+100-200 steps, configurations alternated. The GPU is a desktop GPU that was never completely idle (2-5 percent
+background); each CSV in `out/bench_final/` records the utilisation before and after. Raw data and method:
+[`nf_final/NOTES.md`](nf_final/NOTES.md).
+
+### Simulation step (plume with a sphere, simulation only)
+
+| | 64 cubed | 128 cubed | 160 cubed |
+|---|---|---|---|
+| Jacobi 8 | 0.160 ms, 5 563 fps | 1.45 ms, 656 fps | 3.63 ms, 263 fps |
+| red-black GS 16 | 0.252 ms, 3 553 fps | 1.97 ms, 480 fps | 6.78 ms, 147 fps |
+| **multigrid 1 x V(2,2)** | 0.329 ms, 2 704 fps | 1.72 ms, 529 fps | 5.0 ms, 208 fps |
+| **multigrid 2 x V(2,2) (default)** | 0.532 ms, 1 734 fps | 2.22 ms, 429 fps | 5.79 ms, 166 fps |
+| learned net + 2 sweeps | 0.366 ms, 2 404 fps | 2.31 ms, 409 fps | 5.27 ms, 182 fps |
+| exact CG | 9.5 ms, 107 fps | 24.9 ms, 30 fps | 63.2 ms, 16 fps |
+
+![Simulation frame rate vs grid size](docs/images/charts/step_fps_vs_grid.png)
+
+Where the time goes at 128 cubed (multigrid, 2 cycles): projection 1.06 ms, velocity advection 0.20, species
+advection 0.225, forces 0.30, cell/face rebuild 0.30, gradient 0.14, divergence 0.03.
+
+![Stage breakdown at 128 cubed](docs/images/charts/stage_breakdown.png)
+
+### Rendering (960x540, 1 sample per pixel, GPU ms)
+
+| volume | 64 cubed | 128 cubed |
+|---|---|---|
+| plume, network on | 0.35 | 0.65 |
+| dense smoke ball, network on | 0.77 | 1.48 |
+
+At 1920x1080 the plume is 0.60 / 1.02 ms and the smoke ball 2.14 / 3.99 ms. Turning the scattering network off saves
+15-35 percent. The classic liquid look costs about 2.2-2.7 ms at 0.5 to 2.7 M particles; the *hero* look (mean-position
+surface, foam, caustics, 96 shadow samples) costs 19 / 33 / 77 ms at 0.46 / 0.91 / 2.7 M, so it is for offline
+and cinematic use, not a 60 fps budget.
+
+![Render cost](docs/images/charts/render_cost.png)
+
+### Liquid step
+
+FLIP sub-step, Faithful preset: 0.73 ms at 0.28 M particles, 1.0 ms at 0.48 M, 1.9 ms at 1.1 M, 3.3 ms at 2.2 M, 5.3 ms at
+3.8 M. Cost grows with particle count for the particle-to-grid and grid-to-particle passes and with cell count times
+projection cycles for pressure.
+
+![Liquid sub-step cost](docs/images/charts/liquid_substep.png)
+
+### How fast can the whole loop run?
+
+Measured by running the loop: the simulation steps at 30, 60 or 120 Hz, the renderer runs every frame (960x540, 1 sample per
+pixel), `step_blended` interpolates the density between the last two simulation states. Pipelined, no window or
+present, so this is the engine-side cost only:
+
+| | sim 30 Hz | sim 60 Hz | sim 120 Hz |
+|---|---|---|---|
+| 128 cubed, Faithful | 386 fps | 297 fps | 229 fps |
+| 128 cubed, Faithful, render scale 0.5 | 608 | 524 | 429 |
+| 128 cubed, Fastest preset | 1 008 | 1 018 | 903 |
+| 128 cubed, Fastest, render scale 0.5 | 1 216 | 1 250 | 1 084 |
+| 64 cubed, Faithful | 912 | 785 | 714 |
+| 64 cubed, Faithful, render scale 0.5 | 1 544 | 1 440 | 1 323 |
+| 64 cubed, Fastest, render scale 0.5 | 1 760 | 1 694 | 1 605 |
+
+![Frame rate model](docs/images/charts/frame_rate_model.png)
+
+**Honest reading.** A thousand frames per second is reachable, but not at 128 cubed with the physically faithful settings:
+that sits at 230-390 fps. It takes the Fastest preset, a half-resolution render, or a 64-cubed grid. Also note that
+adding up GPU milliseconds *over-predicts* the loop (for example 2 174 fps predicted against 386 measured): the loop is
+limited by per-frame CPU submission and driver cost, not GPU time. Reducing dispatch count and command-encoding cost per
+step is the next real lever and has not been done.
+
+## Settings: trade exactness for speed, opt in
+
+Every speed-for-exactness trade is an opt-in setting; the defaults are the faithful solver. The complete list with
+ranges and measured effect is in [`nf_solver/SETTINGS.md`](nf_solver/SETTINGS.md). In short: `QualitySettings` on the fluid
+config (active-region culling, f16 read copies, projection early-out, W-cycles, half-resolution solve, lagged projection,
+warm-start variants, BFECC/RK3/limited cubic advection, turbulence forcing), `SimClock`/`StateBlend`/`step_blended` (sim rate
+lower than render rate), `ScaledFluid` with an `Upsampler` hook (simulate coarse; trilinear by default, the neural upscaler
+plugs in here), `LiquidQuality` (particles per cell 4/8/16, FLIP ratio, substeps, projection cycles), and presets.
+
+| preset | 64 cubed | 128 cubed | settings |
+|---|---|---|---|
+| Fastest | 0.42 ms | 2.00 ms | 1 V-cycle, active-tile culling, f16 reads, Euler tracing |
+| Fast | 0.32 ms | 1.75 ms | 1 V-cycle, Euler tracing |
+| Balanced | 0.33 ms | 1.80 ms | 1 V-cycle |
+| Faithful (default) | 0.52 ms | 2.31 ms | 2 V-cycles |
+| Max | 1.18 ms | 3.35 ms | 3 V-cycles, W-cycle, RK3 tracing |
+
+![Presets](docs/images/charts/quality_presets.png)
+
+What the fast presets cost in accuracy: at 128 cubed on the plume, max divergence over max |D| is 0.011 for Faithful and 0.23
+for Balanced (0.33 Fastest). The saving comes from removing projection cycles (about 22-25 percent of the step each).
+
+![Divergence by preset](docs/images/charts/quality_presets_div.png)
+
+Several options did **not** pay off on our scenes, and we say so: with default thresholds active-tile culling is 9 percent
+*slower* on the dense plume (a 0.84 ratio with aggressive thresholds, and 1.44x on a sparse plume at 128 cubed in the unit
+benchmark), f16 reads showed no speed gain, lagged projection changes step time by 1-2 percent, and the Fastest preset is
+not always the fastest (Fast and Balanced measured cheaper at both sizes).
+
+![Opt-in options](docs/images/charts/quality_options.png)
+
+## Using it
+
+```bash
+cd plugins/vendor/neural_fluids/sim
+export CARGO_TARGET_DIR=D:/cargo-target/nf-sim     # one shared target directory
+cargo test --workspace --release                   # needs a GPU adapter for the GPU tests
+
+# gas scenes, beauty + debug view GIFs into out/showcase/
+cargo run -p nf_showcase --release -- all --debug
+# liquid hero scenes (and --classic for the original surface)
+cargo run -p nf_final --release --example liquid_hero -- all
+# tests' scenes as slice images
+cargo run -p nf_solver --release --example dump_scenes
+# final measurements and charts
+bash nf_final/run_all.sh                   # every measurement group in turn, see nf_final/NOTES.md
+```
+
+A fluid, in code (this is the plume scene of `nf_solver::scenes`):
+
+```rust
+let gpu = nf_core::Gpu::new().expect("no adapter");
+let mut c = FluidConfig::new([96, 160, 96], 2.0 / 96.0);          // cells, metres per cell
+c.ambient_density = 1.2;
+let mut smoke = Species::new("smoke", 0.9);                         // lighter than the air: it rises
+smoke.extinction = 6.0; smoke.colour = [0.92, 0.92, 0.95]; smoke.dissipation = 0.05;
+c.species = vec![smoke];
+c.boundaries = Boundaries { open_lo: [true, false, true], open_hi: [true, true, true] };
+c.emitters = vec![Emitter { shape: Shape::Sphere { center: [0.9, 0.18, 1.0], radius: 0.2 },
+                            species: Some(0), fraction: 1.0, rate: 20.0, velocity: Some([0.0, 0.8, 0.0]) }];
+c.colliders = vec![Collider::fixed(Shape::Sphere { center: [1.15, 1.1, 1.0], radius: 0.25 })];
+c.vorticity = 0.4;
+let mut fluid = FluidSystem::new(&gpu, c);
+loop { fluid.step(1.0 / 60.0); /* fluid.extinction_buffer() is the renderer's volume */ }
+```
+
+Liquids use `LiquidSystem` and `LiquidConfig` the same way (species with density and viscosity, colliders, emitters, particles per
+cell, FLIP ratio), see `nf_liquid/src/scenes.rs`. Rendering is `nf_render::Renderer` with a `Camera`, a `Sun` and either a volume
+or a particle buffer, see `nf_render/examples/scenes.rs`.
+
+## What is verified
+
+All of these are tests that assert numbers (`cargo test --workspace --release`):
+
+* **Projection:** divergence after projection for every kind (exact 1.9e-6, multigrid 4 cycles 4.7e-3, closed domain 2.1e-2 relative
+  to max |D|), exact solver residual under 4.4e-6 at 32, 48 x 24 x 40 and 64 cubed, multigrid contraction on interior air
+  (a regression test for a bug the liquid work found: a coarse cell with any AIR child must be AIR), GPU network parity with the CPU forward.
+* **Physics:** hydrostatic rest (max speed 6.7e-8 of the natural scale with exact projection), species mass drift 7e-7 over 100 closed-box steps,
+  Rayleigh-Taylor growth rate 20 percent below linear theory at 32 cells per wavelength (shrinking to 10 percent at 128; not within a few percent, and we
+  say so), zero normal velocity on every collider face and divergence-free flow outside it, moving collider velocity exact.
+* **Liquid:** particle count constant and volume drift 0.17 percent over 500 sloshing steps, hydrostatic pool speed 0.0037 sqrt(gH), no
+  particle inside a collider (closest 0.44 cell), two liquids of density 1:3 settle into layers, honey spreads at 0.60 of water's speed, and the dam-break
+  front speed is **0.82 of the Ritter prediction** (the front is still accelerating during the measurement window; we do not claim agreement to
+  better than that).
+* **Renderer:** transmittance of a constant-density sphere within 0.42 percent of `exp(-sigma * chord)` (chords over 30 cells), liquid silhouette of an
+  analytic ball within 0.75 px, scattering-network GPU/CPU parity 2.1e-7, no NaN or Inf over random scenes, an absorbing medium never brightens the background.
+* **Determinism:** gas runs are bit-identical; liquid particle counts and positions repeat.
+
+## Limitations and not done
+
+* **In the engine:** the plugin's Helio pass runs `nf_solver` (a `Simulated` volume) and `nf_liquid` (a `Liquid` volume) inside its frame
+  (`../feature/src/sim.rs`; the plugin's README, "Engine integration"). The engine builds `nf_core`, `nf_solver` and `nf_liquid` without
+  their `standalone` feature (this workspace's default): no headless device, blocking readbacks, timers, scenes, dumps or learned projection.
+  Both record each step through `nf_core::Encoder` (`encode_step`); `step` is the standalone wrapper over the same path. The nf_render
+  renderer here is for this workspace's own pictures only; the engine draws with the plugin's march.
+* The learned pressure projection does not beat multigrid on real states (above). The learned upscaler adds little on real coarse simulations.
+* Velocity advection defaults to semi-Lagrangian (MacCormack on velocity striped); the solver is inviscid and numerically diffusive, so vortex rings smooth out after collisions, and plain plumes are laminar unless the (non-physical) turbulence forcing is on.
+* Liquids: no surface tension, no air entrainment or bubbles, no ghost-fluid free-surface correction, FLIP not APIC. Thin sheets and droplets are
+  blobby at 1-2.5 cm cells; shallow films show a comb pattern (unconfirmed cause: sim ripple through refraction); impacts above about 5 m/s turn to spray.
+  The hero render look is far too slow for real time.
+* Colliders: spheres, boxes and capsules only (a ramp is a staircase), 16 colliders, 16 emitters, 4 species, 8 sub-steps.
+* The multigrid checkerboard case (1:100 in 8-cell blocks) needs W-cycles; V-cycles contract at 0.685.
+* GPU time is not exactly idle-GPU time (2-5 percent background load), and fps numbers are engine-side only (no window or present).
+* The scattering network has not been compared to a reference path tracer.
+* Single training seed per network; differences of a few percent between network variants are within noise.
+* Reducing CPU submission cost per step (fewer dispatches) is the largest unrealised speed-up for very high frame rates.
+* GPU tests wait on the device with no timeout. Once, during the final run, `nf_render`'s test binary hung for about 15 minutes while the desktop shared the GPU; it passed in 4 s on rerun and in the full workspace run after that. Cause not found.

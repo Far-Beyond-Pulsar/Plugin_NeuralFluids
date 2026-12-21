@@ -1,5 +1,10 @@
 # Plugin_NeuralFluids
 
+> **The real-time fluid solver runs in the engine.** A `Simulated` volume is a gas on
+> [`sim/`](sim/README.md)'s MAC-grid solver (buoyancy, multigrid pressure projection, colliders, emitters), a
+> `Liquid` volume is its FLIP liquid; both step inside the plugin's Helio pass and feed the march's density. See
+> [Engine integration](#engine-integration).
+
 Neural Fluids for [Pulsar](https://github.com/Far-Beyond-Pulsar/Pulsar-Native):
 **general-purpose fluid volumes** — boxes of density medium (fog, smoke,
 simulated fluids, and toward high-fi water and mixing) whose **multiple
@@ -7,33 +12,20 @@ scattering comes from a small frozen neural network** (12 → 16 → 16 → 2,
 2,096 bytes), evaluated in WGSL while the medium is marched. No ML runtime,
 nothing trained or loaded from outside at run time.
 
-The first iteration ships the rendering and simulation pipeline of
-[`neural_fog`](../neural_fog) under a fluids identity: the same marching
-multiple-scattering network, the same semi-Lagrangian density simulation with
-wind, curl-noise turbulence and collider obstacles. What is *not* here yet is
-listed at the bottom ([Future work](#future-work)).
+The march and its multiple-scattering network come from
+[`neural_fog`](../neural_fog); the simulation is the plugin's own solver
+(`sim/`). What is *not* here yet is listed at the bottom
+([Future work](#future-work)).
 
-## Simulation situations
+## Simulated and liquid volumes
 
-The plugin's kinds of medium, each a GIF looping the medium's motion: fog
-sloshing under a low sun, a campfire plume rising on a travelling wave, two
-fluids mixing where their boxes overlap, and a liquid released as a break
-against a collider, settling into a pool.
-
-| | |
-|---|---|
-| ![Fog](docs/images/sim_fog.gif)<br>**Fog sloshing at dawn** | ![Smoke](docs/images/sim_smoke.gif)<br>**A plume rising** |
-| ![Mixing](docs/images/sim_mixing.gif)<br>**Two fluids mixing** | ![Liquid](docs/images/sim_liquid.gif)<br>**A break settling into a pool** |
-| ![Colliders](docs/images/sim_obstacles.gif)<br>**Fog around colliders** | |
-
-> **About these GIFs.** Like the stills below, they are a CPU mirror of the
-> march shader, not engine frames: the shipped weights and preset shapes, over
-> rows whose density warps on a periodic sine, so each GIF loops. The liquid
-> one is different: its density comes from the plugin's own particle solver
-> (`liquid_demo.rs` below) running on the device, read back and marched on the
-> CPU. The engine's own simulation advects a GPU grid with wind, curl noise and
-> collider obstacles; these motions stand in for it.
-> [`sim_gifs.rs`](feature/examples/sim_gifs.rs) redraws the preset ones.
+A simulated volume is a gas on the solver's grid: lighter than the air it
+rises, heavier it sinks, it is pressure-projected (incompressible), carried
+around colliders and fed by its emitter. A liquid volume is the solver's FLIP
+particle liquid in the same box. The feature's GPU test
+(`feature/tests/simulation.rs`) runs both through the real pass and writes a
+frame of each (a light and a heavy plume, a pool with and without a collider,
+a dam break) to `<target>/tmp/neural_fluids/`.
 
 | | |
 |---|---|
@@ -126,41 +118,32 @@ Stratus, Cirrus, Mist, Column and Ring were added for scene building: **the
 network was not trained on them**, so its multiple scattering is less certain
 there.
 
-### Simulated fluids and hard walls
+### Simulated gases and liquids
 
-`density_source = Simulated` replaces the shape with a **simulation**: a density
-grid per volume that every frame advects along the wind plus curl-noise
-turbulence, refills at its windward edge, dissipates, and is **displaced around
-colliders flagged `fog_obstacle`** on the physics plugin's Collider component —
-a voxel inside a collider's shape holds no density, so the medium flows around
-the wall and piles against its windward side. The wall follows the body: move
-or rotate the object (or let a rigid body carry it) and the fluid parts around
-it.
+`density_source = Simulated` replaces the shape with a **gas** on the fluid
+solver (`sim/nf_solver`): a MAC grid over the box (its longest side has
+*Simulation Resolution* cells, the others follow the box's proportions),
+semi-Lagrangian / MacCormack advection, buoyancy from the gas's density against
+the air (`gas_density`: below 1 rises), an optional viscosity, decay and
+vorticity confinement, and a multigrid pressure projection. `Liquid` makes it
+the solver's **FLIP/PIC liquid** (`sim/nf_liquid`) in the same box: particles
+under gravity, incompressible, with an optional viscosity.
 
-The cross-plugin seam is the engine's, and it is neural fog's today: physics
-derives one obstacle source row per flagged collider (`helio_neural_fog_api`
-owns the layout), this plugin's row join places each at its owner's transform
-on the GPU, and the simulation reads the placed rows — change-driven, nothing
-scans per frame. Mesh and convex-hull colliders have no compact shape yet and
-displace nothing. A dedicated `fluid_obstacle` flag with this plugin's own api
-is future work; until then fluids and neural fog share the same source rows.
+Authoring on the component (*Simulation*): `gas_density`, `liquid_density`,
+`viscosity`, `dissipation`, `vorticity`, an emitter (`emitter_enabled`,
+`emitter_position` in the box's -1..1, `emitter_radius`, `emitter_velocity`
+along the box's axes, `emitter_rate` for a gas; a liquid's emitter is a stream
+along its velocity), `initial_fill` (the fraction of the box's height filled at
+the start) and `open_top`. Gravity follows the box's orientation.
 
-For a demo: add a Fluid Volume with **Simulated**, then a few objects with
-**Collider → fog_obstacle** on (a rigid body between them if you want it to
-move), and set the wind in the settings below.
-
-### Liquids
-
-`density_source = Liquid` turns the box into a **liquid**: particles under
-gravity that push each other apart (position-based fluids, Macklin & Müller),
-fall, splash and settle into a surface the march draws. Colliders flagged
-`fog_obstacle` are hard walls the liquid splashes against; the box's walls and
-floor hold it, its top stays open so a volume can be filled. The solver runs
-on the device (`liquid.rs`: one band per volume, a bounded neighbour grid, two
-constraint passes, XSPH viscosity), and the density it splats into is exactly
-what the march reads — a liquid volume lights and scatters like every other
-medium. What is not here yet: a surface treatment (the water plugin's seam)
-and spray; see [Future work](#future-work).
+Colliders: the physics plugin's colliders flagged as obstacles
+(`fog_obstacle` on the Collider component) are walls to both: physics derives
+one obstacle source row per flagged collider (`helio_neural_fog_api` owns the
+layout), this plugin's row join places each at its owner's transform, and each
+solver takes the 16 that reach its box, as spheres, boxes (the box around a
+turned box) and capsules (cylinders and cones as the capsule around them),
+moving with their owner (the wall's velocity is how far it moved). Mesh and
+convex-hull colliders have no compact shape and are no walls.
 
 ## Settings
 
@@ -174,14 +157,14 @@ Project settings, group **Neural Fluids**.
 | Network Rate | every 2nd step | every step, 2nd, 4th |
 | Local Lights | on | Point and spot lights light the medium |
 | Responsiveness | 0.1 | 0.03 – 0.5: lower is smoother, slower to follow changes |
-| Simulation Resolution | 64 | 32, 64, 128: voxels along one side of a simulated volume's grid |
-| Simulation Wind Speed | 1.0 | 0 – 10 m/s the medium is carried at |
-| Simulation Wind Direction | 0° | around the world's up axis (0: along +X) |
-| Simulation Turbulence | 0.8 | 0 – 4 m/s of curl-noise swirl |
-| Simulation Dissipation | 0.05 | 0 – 1 per second the medium fades in place |
-| Liquid Radius | 0.35 | 0.1 – 1.5 m: the distance over which liquid particles push apart |
-| Liquid Viscosity | 0.1 | 0 – 1: 0 water-like, 1 honey-like |
-| Liquid Particles | 65536 | 1024 – 262144 per liquid volume: the splat's resolution and the solver's cost |
+| Simulation Resolution | 64 | 32, 48, 64, 96, 128: cells along the longest side of a simulated or liquid volume's grid |
+| Simulation Quality | faithful | fastest, fast, balanced, faithful, max: the solver's preset (`sim/nf_solver/SETTINGS.md`); below faithful trades exactness for speed |
+| Pressure Solve | the preset's | multigrid 1, 2 or 3 V-cycles, or conjugate gradient to 1e-6 (reference) |
+| Simulation Rate | 60 | 30, 60, 120 fixed steps per second of the scene's clock |
+| Simulation Steps Per Frame | 4 | 1 – 8: a slower frame drops the rest of its backlog |
+| Simulation Sub-steps | automatic | automatic (CFL for gases, the preset's for liquids), or 1, 2, 4 |
+| Simulation Interpolation | off | draw the blend of the last two states between steps (fast thin features ghost) |
+| Simulation Memory | 1024 MB | 64 – 8192: what all simulated and liquid volumes may hold together |
 
 **Debug views** (viewport): *Neural Fluids: Scatter* shows the light the medium
 adds, on black; *Neural Fluids: Transmittance* shows how much of the picture
@@ -309,6 +292,8 @@ opaque.
 | Weights uniform | 2,064 bytes |
 | Volumes per level / per pixel | 64 / 4 |
 | Lamps per volume | 4 |
+| Simulated or liquid volumes | 8 (each its band of the density texture: side³ × 8 bytes) |
+| A gas's solver | about 185 bytes per cell: 19.5 MB at 48³ (measured, `nf_core::Gpu::allocated_bytes`), so about 46 MB at 64³ and 370 MB at 128³; a liquid's adds its particles (32 bytes each). All of them bounded by *Simulation Memory* |
 
 With no live volume, or before any shape is ready, the pass passes the scene
 colour through without marching.
@@ -351,20 +336,21 @@ cargo test -p helio-pass-neural-fluids -p neural_fluids_component -p neural_flui
 # redraw every still image in docs/images (about a minute, on the CPU)
 cargo run --release -p helio-pass-neural-fluids --example readme_charts
 
-# redraw the simulation-situation GIFs in docs/images (tens of minutes, on the CPU)
-cargo run --release -p helio-pass-neural-fluids --example sim_gifs
-
-# redraw the liquid GIF: the particle solver runs on the device, its density
-# is read back and marched (a few minutes)
-cargo run --release -p helio-pass-neural-fluids --example liquid_demo
+# the solver's own suites, benches and showcase (its standalone workspace)
+cd sim && CARGO_TARGET_DIR=<target>/nf-sim cargo test --workspace --release
 ```
+
+The engine's GPU tests load the profiler's and SceneDB's implementation
+libraries: build and test with them in the selection,
+`-p profiling_impl -p scenedb_impl --features scenedb_impl/gpu,scenedb_impl/telemetry`.
 
 | Path | What |
 |---|---|
 | `src/` | The root plugin crate: every registration |
 | `component/` | The component and its derived source row |
 | `editor/` | The level editor entry |
-| `feature/` | `helio-pass-neural-fluids`: rows, shapes, pass, shaders, weights |
+| `feature/` | `helio-pass-neural-fluids`: rows, shapes, pass, simulations (`src/sim.rs`), shaders, weights |
+| `sim/` | The fluid solver: `nf_core`, `nf_solver`, `nf_liquid` (built into the engine without `standalone`), and its standalone workspace |
 
 Read [`AGENTS.md`](AGENTS.md) before changing anything that renders.
 
@@ -378,10 +364,56 @@ without changing the shader and `weights.rs` with them.
 - A dedicated `fluid_obstacle` flag and a `pulsar.neural_fluids` api crate, so
   fluids owns its obstacle contract instead of reading
   `helio_neural_fog_api`'s source rows (physics change included).
-- High-fi water: a surface treatment over the liquid solver's density (the
-  water plugin's surface seam), and spray from the break's impacts.
-- Mixing between densities and kinds, and multi-species volumes.
+- High-fi water: a surface treatment over the liquid's particles (the water
+  plugin's surface seam), and spray from the break's impacts.
+- More than one authored species per volume (the solver holds four) and their
+  colours in the band.
+- Oriented boxes as colliders (the solver's boxes are axis-aligned in the
+  volume's grid; a turned box is taken as the box around it).
+- The learned projection (`ProjectionKind::Neural`) in the engine: it needs
+  `nf_neural`, which the engine build leaves out.
 - A dedicated plugin icon.
+
+## Engine integration
+
+How `sim/` runs inside the pass (`feature/src/sim.rs`):
+
+1. **Build.** `nf_core`, `nf_solver` and `nf_liquid` are the engine's
+   workspace members (they sit under the plugin's member path) and the
+   feature takes them with `default-features = false`. Their `standalone`
+   feature (headless device, blocking readbacks, GPU timers, scenes, dumps, the
+   learned projection with `nf_neural`, `image`) is the `sim/` workspace's
+   only. The engine and `sim/` both use wgpu 30; in the engine it is the
+   engine's fork through its `[patch.crates-io]`. `nf_core::Gpu::from_parts`
+   wraps the engine's device; one per solver, so its bytes are its own.
+2. **Recording.** `FluidSystem::encode_step` and `LiquidSystem::encode_step`
+   record one step into any `nf_core::Encoder`: the pass hands them the
+   frame's graphics stream. `step` is the standalone wrapper (one encoder, one
+   submit) over the same path. Parameters are per-dispatch slots of a paged
+   arena that keeps every step of a submission (`begin_submit` once per frame)
+   and uploads only the bytes that changed; bind groups are cached. A gas's
+   CFL count comes from a max-velocity read that arrives without waiting
+   (`nf_core::AsyncWord`), plus what the body force adds in one step.
+3. **Lifetime.** One solver per simulated row (its index is its band), at most
+   8, made when the row asks and its kernels are built, rebuilt when the box's
+   size, the authoring or the settings change, dropped with the row. A volume
+   that would pass *Simulation Memory* holds no medium (logged once). Time is a
+   fixed-step accumulator over the scene's clock (paused scene: no steps), at
+   most *Simulation Steps Per Frame*; *Simulation Interpolation* blends the
+   last two states (`nf_solver::StateBlend`).
+4. **Density.** One compute dispatch per volume and stepped frame resamples
+   the solver's per-cell density (a gas's extinction relative to the volume's
+   `density`, a liquid's particle density up to 1) into its band of the 3D
+   density texture; the march reads that band as before. A band whose solver
+   is not ready is emptied once.
+5. **Compiles.** The solver's kernels and the band's pipeline compile off the
+   frame (`helio_core::compile::Compiling`) when a volume first simulates; the
+   liquid's when one is first a liquid. A device binding fewer than 14 storage
+   buffers per stage simulates nothing (logged).
+
+Gravity and colliders come from the rows the pass reads back without waiting
+(the volume rows and the placed obstacle rows), mapped into each volume's grid
+on the CPU when either changes.
 
 ## License
 

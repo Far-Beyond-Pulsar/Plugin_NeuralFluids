@@ -1,0 +1,60 @@
+[package]
+name = "nf_upres"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nf_core = { path = "../nf_core" }
+nf_neural = { path = "../nf_neural" }
+nf_solver = { path = "../nf_solver", optional = true }
+nf_render = { path = "../nf_render" }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+pollster = { workspace = true }
+rayon = { workspace = true }
+image = { workspace = true }
+
+[features]
+# scene generation and the coarse-simulation example need the GPU solver (`--features gen`); evaluation, training,
+# rendering and the GPU upscaler do not, so they keep building while nf_solver is being edited.
+gen = ["dep:nf_solver"]
+
+[[bin]]
+name = "upres_gen_pairs"
+path = "src/bin/gen_pairs.rs"
+required-features = ["gen"]
+
+[[bin]]
+name = "upres_gen_data"
+path = "src/bin/gen_data.rs"
+required-features = ["gen"]
+
+[[bin]]
+name = "upres_train"
+path = "src/bin/train.rs"
+
+[[bin]]
+name = "upres_train_pairs"
+path = "src/bin/train_pairs.rs"
+
+[[bin]]
+name = "upres_eval_pairs"
+path = "src/bin/eval_pairs.rs"
+required-features = ["gen"]
+
+[[bin]]
+name = "upres_eval"
+path = "src/bin/eval.rs"
+
+[[bin]]
+name = "upres_render_cmp"
+path = "src/bin/render_cmp.rs"
+
+[[bin]]
+name = "upres_peek"
+path = "src/bin/peek.rs"
+
+[[example]]
+name = "coarse_sim"
+required-features = ["gen"]

@@ -45,6 +45,9 @@ pub struct NeuralFluidsSourceRow {
     pub emission: [f32; 4],
     #[gpu]
     pub extent: [f32; 4],
+    /// The simulation's authoring (`NeuralFluidsSimRow`, four vec4s).
+    #[gpu]
+    pub sim: [f32; 16],
 }
 
 impl NeuralFluidsSourceRow {
@@ -85,6 +88,7 @@ impl NeuralFluidsSourceRow {
                 fog.edge_fade.clamp(0.0, 1.0),
             ],
             extent: [0.0, 0.0, 0.0, fog.light_intensity.max(0.0)],
+            sim: bytemuck::cast(fog.sim_row()),
         }
     }
 }
@@ -177,7 +181,27 @@ mod tests {
     }
 
     #[test]
+    fn a_simulated_volume_carries_its_authoring_and_others_carry_none() {
+        let mut fog = FluidVolumeComponent::default();
+        assert_eq!(NeuralFluidsSourceRow::of(&fog).sim, [0.0; 16]);
+        fog.density_source = DensitySource::Simulated;
+        fog.gas_density = 0.4;
+        fog.initial_fill = 0.25;
+        fog.emitter_enabled = false;
+        let sim: helio_pass_neural_fluids::NeuralFluidsSimRow =
+            bytemuck::cast(NeuralFluidsSourceRow::of(&fog).sim);
+        assert_eq!(sim.medium[0], 0.4);
+        assert_eq!(sim.emitter[3], 0.0, "a disabled emitter has no radius");
+        assert_eq!(sim.domain[0], 0.25);
+        fog.density_source = DensitySource::Liquid;
+        let sim: helio_pass_neural_fluids::NeuralFluidsSimRow =
+            bytemuck::cast(NeuralFluidsSourceRow::of(&fog).sim);
+        assert_eq!(sim.medium[0], 1000.0, "a liquid's density is its own");
+    }
+
+    #[test]
     fn a_liquid_volume_derives_an_enabled_row_with_the_liquid_marker() {
+
         let mut fog = FluidVolumeComponent::default();
         fog.density_source = DensitySource::Liquid;
         let row = NeuralFluidsSourceRow::of(&fog);

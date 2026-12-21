@@ -26,11 +26,14 @@ fn placement_write_row(row: u32, slot: u32, output: u32) -> bool {
         rows_out[output + i * 4u + 2u] = bitcast<u32>(axis.z);
         rows_out[output + i * 4u + 3u] = bitcast<u32>(-(dot(axis, centre) + offset[i]));
     }
-    // The shape kind and its dimensions (source words 3 and 8..10).
-    rows_out[output + 12u] = sources[source + 3u];
-    for (var i = 0u; i < 3u; i++) {
-        rows_out[output + 13u + i] = sources[source + 8u + i];
-    }
+    // The shape kind and its dimensions (source words 3 and 8..10): a box's
+    // half extents; a round shape's radius and length, then the axis it runs
+    // along (source word 11: 0 X, 1 Y, 2 Z) in the row's third dimension.
+    let kind = sources[source + 3u];
+    rows_out[output + 12u] = kind;
+    rows_out[output + 13u] = sources[source + 8u];
+    rows_out[output + 14u] = sources[source + 9u];
+    rows_out[output + 15u] = select(sources[source + 11u], sources[source + 10u], kind == 0u);
     // The push's softness and strength (source words 0 and 1).
     rows_out[output + 16u] = sources[source];
     rows_out[output + 17u] = sources[source + 1u];

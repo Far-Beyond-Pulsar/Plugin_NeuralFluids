@@ -18,6 +18,10 @@ helio-feature-api = { workspace = true }
 helio-settings = { workspace = true }
 helio-core = { workspace = true }
 helio-tasks = { workspace = true }
+# The fluid solver (`sim/`), recorded into the frame's encoder.
+nf_core = { workspace = true }
+nf_solver = { workspace = true }
+nf_liquid = { workspace = true }
 pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 wgpu = { workspace = true }
@@ -29,5 +33,3 @@ tracing = { workspace = true }
 naga = { version = "30", features = ["wgsl-in"] }
 png = { workspace = true }
 pollster = "=0.4.0"
-# The README's simulation GIFs (`examples/sim_gifs.rs`) encode through it.
-image = { workspace = true }

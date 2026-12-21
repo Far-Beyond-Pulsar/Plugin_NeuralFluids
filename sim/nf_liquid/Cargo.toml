@@ -1,0 +1,25 @@
+[package]
+name = "nf_liquid"
+version = "0.1.0"
+# No workspace inheritance: also a member of the engine's workspace (see nf_core).
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[features]
+# The standalone workspace's extras: demonstration and hero scenes, blocking readbacks, GPU timing. An
+# engine builds the liquid without them (`default-features = false`).
+default = ["standalone"]
+standalone = ["nf_core/standalone", "nf_solver/standalone"]
+
+[dependencies]
+nf_core = { path = "../nf_core", default-features = false }
+nf_solver = { path = "../nf_solver", default-features = false }
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
+
+
+# Not `bench`: nf_solver has a `bench` example and both would land on one file of the shared target directory.
+[[example]]
+name = "liquid_bench"
+path = "examples/bench.rs"

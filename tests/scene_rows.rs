@@ -210,10 +210,22 @@ fn colliders_flagged_fog_obstacle_become_placed_obstacles() {
     let fog = place(&mut scene, "fog", at([0.0, 3.0, 0.0]));
     let mut volume = FluidVolumeComponent::default();
     volume.density_source = neural_fluids_component::DensitySource::Simulated;
-    pulsar_world_registry::attach_value(&mut scene.world, fog, volume).unwrap();
+    pulsar_world_registry::attach_value(&mut scene.world, fog, volume.clone()).unwrap();
+    // A capsule along Z: its row carries the axis in its third dimension.
+    let post = place(&mut scene, "post", at([1.0, 0.0, 0.0]));
+    let mut capsule = ColliderComponent::default();
+    capsule.fog_obstacle = true;
+    capsule.shape = physics_plugin::ColliderShape::Capsule;
+    capsule.axis = physics_plugin::ColliderAxis::Z;
+    capsule.radius = 0.25;
+    capsule.height = 2.0;
+    pulsar_world_registry::attach_value(&mut scene.world, post, capsule).unwrap();
     let out = join.run(&mut scene);
     let rows: Vec<ObstacleRow> = join.read(&out, "neural_fluids_obstacles");
-    assert!(rows.iter().all(|row| row.strength == 0.0), "unflagged");
+    let placed: Vec<&ObstacleRow> = rows.iter().filter(|row| row.strength != 0.0).collect();
+    assert_eq!(placed.len(), 1, "only the capsule: the wall is unflagged");
+    assert_eq!(placed[0].kind, helio_neural_fog_api::shape::CAPSULE);
+    assert_eq!(placed[0].dims, [0.25, 2.0, 2.0], "radius, length, axis Z");
     let volumes: Vec<helio_pass_neural_fluids::NeuralFluidsVolumeRow> =
         join.read(&out, "neural_fluids_volumes");
     assert_eq!(
@@ -221,4 +233,7 @@ fn colliders_flagged_fog_obstacle_become_placed_obstacles() {
         helio_pass_neural_fluids::SIMULATED_SHAPE_KEY
     );
     assert_eq!(volumes[0].enabled, 1);
+    // The simulation's authoring rides the row through the join.
+    assert_eq!(volumes[0].sim, volume.sim_row());
+    assert!(volumes[0].extent[0] > 0.0, "the join placed the box's half extents");
 }

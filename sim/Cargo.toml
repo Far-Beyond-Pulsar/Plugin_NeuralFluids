@@ -1,0 +1,27 @@
+# The neural fluid solver, outside the Pulsar workspace on purpose: it builds in
+# seconds, headless, with its own lock file and target directory
+# (`CARGO_TARGET_DIR=D:/cargo-target/nf-sim`). To bring it into the engine
+# workspace later, delete this [workspace] table and list the members there.
+[workspace]
+resolver = "2"
+members = ["nf_core", "nf_neural", "nf_solver", "nf_liquid", "nf_render", "nf_report", "nf_upres", "nf_showcase", "nf_final"]
+
+[workspace.package]
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[workspace.dependencies]
+wgpu = "30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+rayon = "1"
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+
+[profile.release]
+opt-level = 3
+debug = 1
+[profile.dev]
+opt-level = 1
+[profile.test]
+opt-level = 2

@@ -1,12 +1,18 @@
 //! Neural fluids's host settings (`helio_settings`): how it is computed. What the
-//! fog is made of is its components'.
+//! fluid is made of (its species, buoyancy, emitter) is its components'.
+//!
+//! Every simulation setting that trades physical exactness for speed is opt-in:
+//! the defaults run the solver as faithfully as it was measured
+//! (`sim/nf_solver/SETTINGS.md`): the `faithful` preset, its own pressure solve,
+//! the CFL sub-step count and no interpolation between simulation states.
 
-use helio_settings::{choice, number, pick, toggle, Group, Resolved};
+use helio_settings::{choice, integer, number, pick, toggle, Group, Resolved};
+use nf_solver::{ProjectionKind, QualityLevel};
 
 pub static NEURAL_FLUIDS: Group = Group {
     key: "neural_fluids",
     title: "Neural Fluids",
-    description: "Fog volumes with multiple scattering from a small network",
+    description: "Fluid volumes with multiple scattering from a small network",
     settings: &[
         toggle(
             "enabled",
@@ -57,7 +63,7 @@ pub static NEURAL_FLUIDS: Group = Group {
             "Neural Fluids Local Lights",
             "Lights",
             true,
-            "Point and spot lights light the fog (single scattering only)",
+            "Point and spot lights light the volumes (single scattering only)",
         ),
         number(
             "temporal_blend",
@@ -65,7 +71,7 @@ pub static NEURAL_FLUIDS: Group = Group {
             "Temporal",
             (0.03, 0.5, 0.01),
             0.1,
-            "How much of each frame the fog takes: lower is smoother and slower to follow changes",
+            "How much of each frame the volumes take: lower is smoother and slower to follow changes",
         ),
         pick(
             "simulation_resolution",
@@ -73,67 +79,89 @@ pub static NEURAL_FLUIDS: Group = Group {
             "Simulation",
             &[
                 choice("32", "32 (Low)"),
+                choice("48", "48"),
                 choice("64", "64 (Medium)"),
+                choice("96", "96"),
                 choice("128", "128 (High)"),
             ],
             "64",
-            "Voxels along one side of a simulated volume's density grid; higher resolves finer swirls and thinner walls at more memory and compute",
+            "Cells along the longest side of a simulated or liquid volume's grid (the others follow its proportions); memory and compute grow with the cube",
         ),
-        number(
-            "simulation_wind_speed",
-            "Neural Fluids Simulation Wind Speed",
+        pick(
+            "simulation_quality",
+            "Neural Fluids Simulation Quality",
             "Simulation",
-            (0.0, 10.0, 0.1),
-            1.0,
-            "The wind's speed in metres per second that carries simulated fog along its direction",
+            &[
+                choice("fastest", "Fastest (culled, half-precision reads, 1 V-cycle)"),
+                choice("fast", "Fast (1 V-cycle, first-order traces)"),
+                choice("balanced", "Balanced (1 V-cycle)"),
+                choice("faithful", "Faithful (as measured)"),
+                choice("max", "Max (3 cycles, third-order traces)"),
+            ],
+            "faithful",
+            "The solver's preset: every level below Faithful trades physical exactness for speed (see the solver's SETTINGS.md)",
         ),
-        number(
-            "simulation_wind_yaw",
-            "Neural Fluids Simulation Wind Direction",
+        pick(
+            "simulation_pressure",
+            "Neural Fluids Pressure Solve",
             "Simulation",
-            (0.0, 360.0, 5.0),
-            0.0,
-            "The wind's direction in degrees around the world's up axis (0: along +X)",
+            &[
+                choice("preset", "The quality preset's"),
+                choice("multigrid_1", "Multigrid, 1 V-cycle"),
+                choice("multigrid_2", "Multigrid, 2 V-cycles"),
+                choice("multigrid_3", "Multigrid, 3 V-cycles"),
+                choice("exact", "Conjugate gradient to 1e-6 (reference, slow)"),
+            ],
+            "preset",
+            "How the incompressibility (pressure) solve runs; fewer cycles leave more divergence",
         ),
-        number(
-            "simulation_turbulence",
-            "Neural Fluids Simulation Turbulence",
+        pick(
+            "simulation_rate",
+            "Neural Fluids Simulation Rate",
             "Simulation",
-            (0.0, 4.0, 0.1),
-            0.8,
-            "The curl-noise turbulence's strength in metres per second: the swirls that keep the fog alive",
+            &[
+                choice("30", "30 steps per second"),
+                choice("60", "60 steps per second"),
+                choice("120", "120 steps per second"),
+            ],
+            "60",
+            "Fixed simulation steps per second of the scene's clock, whatever the frame rate",
         ),
-        number(
-            "simulation_dissipation",
-            "Neural Fluids Simulation Dissipation",
+        integer(
+            "simulation_max_steps",
+            "Neural Fluids Simulation Steps Per Frame",
             "Simulation",
-            (0.0, 1.0, 0.01),
-            0.05,
-            "How fast simulated fog fades per second once it is in place",
+            (1, 8),
+            4,
+            "At most this many simulation steps in one frame: a slower frame drops the rest of its backlog instead of catching up",
         ),
-        number(
-            "simulation_liquid_radius",
-            "Neural Fluids Liquid Radius",
+        pick(
+            "simulation_substeps",
+            "Neural Fluids Simulation Sub-steps",
             "Simulation",
-            (0.1, 1.5, 0.05),
-            0.35,
-            "The liquid's interaction radius in metres: the distance over which particles push each other apart",
+            &[
+                choice("auto", "Automatic (CFL for gases, the preset's for liquids)"),
+                choice("1", "1"),
+                choice("2", "2"),
+                choice("4", "4"),
+            ],
+            "auto",
+            "Sub-steps per simulation step; a fixed count below what the flow needs lets fast flow skip cells",
         ),
-        number(
-            "simulation_liquid_viscosity",
-            "Neural Fluids Liquid Viscosity",
+        toggle(
+            "simulation_interpolate",
+            "Neural Fluids Simulation Interpolation",
             "Simulation",
-            (0.0, 1.0, 0.05),
-            0.1,
-            "How strongly neighbouring particles share their velocity: 0 water-like, 1 honey-like",
+            false,
+            "Draw frames between two simulation states as their blend (smoother at frame rates above the simulation rate; fast thin features ghost)",
         ),
-        number(
-            "simulation_liquid_particles",
-            "Neural Fluids Liquid Particles",
+        integer(
+            "simulation_memory",
+            "Neural Fluids Simulation Memory (MB)",
             "Simulation",
-            (1024.0, 262144.0, 1024.0),
-            65536.0,
-            "Particles per liquid volume: the splat's density resolution and the solver's cost",
+            (64, 8192),
+            1024,
+            "Video memory all simulated and liquid volumes may hold together; a volume that would exceed it holds no medium",
         ),
     ],
 };
@@ -148,22 +176,23 @@ pub struct NeuralFluidsSettings {
     pub ms_interval: u32,
     pub local_lights: bool,
     pub temporal_blend: f32,
-    /// Voxels along one side of a simulated volume's density grid.
+    /// Cells along the longest side of a simulated volume's grid (and the
+    /// density band's side).
     pub sim_side: u32,
-    /// The wind's speed in metres per second.
-    pub wind_speed: f32,
-    /// The wind's yaw in degrees around the world's up axis.
-    pub wind_yaw_deg: f32,
-    /// The curl-noise turbulence's strength in metres per second.
-    pub turbulence: f32,
-    /// The density's exponential decay rate per second.
-    pub dissipation: f32,
-    /// The liquid's interaction radius in metres.
-    pub liquid_radius: f32,
-    /// The liquid's XSPH viscosity (0..1).
-    pub liquid_viscosity: f32,
-    /// Particles per liquid volume.
-    pub liquid_particles: u32,
+    /// The solver's preset.
+    pub sim_quality: QualityLevel,
+    /// The pressure solve, when not the preset's.
+    pub sim_projection: Option<ProjectionKind>,
+    /// Fixed simulation steps per second.
+    pub sim_rate_hz: f32,
+    /// At most this many steps per frame.
+    pub sim_max_steps: u32,
+    /// Sub-steps per step, when fixed.
+    pub sim_substeps: Option<u32>,
+    /// Draw the blend of the last two simulation states.
+    pub sim_interpolate: bool,
+    /// Bytes all simulations may hold together.
+    pub sim_memory_bytes: u64,
 }
 
 impl Default for NeuralFluidsSettings {
@@ -175,6 +204,7 @@ impl Default for NeuralFluidsSettings {
 impl NeuralFluidsSettings {
     pub fn from_settings(settings: &Resolved) -> Self {
         debug_assert!(std::ptr::eq(settings.group(), &NEURAL_FLUIDS));
+        let mg = |vcycles| Some(ProjectionKind::Multigrid { vcycles, pre: 2, post: 2 });
         Self {
             enabled: settings.bool("enabled"),
             divisor: match settings.text("resolution") {
@@ -187,13 +217,25 @@ impl NeuralFluidsSettings {
             local_lights: settings.bool("local_lights"),
             temporal_blend: settings.number("temporal_blend") as f32,
             sim_side: settings.text("simulation_resolution").parse().unwrap_or(64),
-            wind_speed: settings.number("simulation_wind_speed") as f32,
-            wind_yaw_deg: settings.number("simulation_wind_yaw") as f32,
-            turbulence: settings.number("simulation_turbulence") as f32,
-            dissipation: settings.number("simulation_dissipation") as f32,
-            liquid_radius: settings.number("simulation_liquid_radius") as f32,
-            liquid_viscosity: settings.number("simulation_liquid_viscosity") as f32,
-            liquid_particles: settings.number("simulation_liquid_particles") as u32,
+            sim_quality: match settings.text("simulation_quality") {
+                "fastest" => QualityLevel::Fastest,
+                "fast" => QualityLevel::Fast,
+                "balanced" => QualityLevel::Balanced,
+                "max" => QualityLevel::Max,
+                _ => QualityLevel::Faithful,
+            },
+            sim_projection: match settings.text("simulation_pressure") {
+                "multigrid_1" => mg(1),
+                "multigrid_2" => mg(2),
+                "multigrid_3" => mg(3),
+                "exact" => Some(ProjectionKind::Exact),
+                _ => None,
+            },
+            sim_rate_hz: settings.text("simulation_rate").parse().unwrap_or(60.0),
+            sim_max_steps: (settings.number("simulation_max_steps") as u32).clamp(1, 8),
+            sim_substeps: settings.text("simulation_substeps").parse().ok(),
+            sim_interpolate: settings.bool("simulation_interpolate"),
+            sim_memory_bytes: (settings.number("simulation_memory").max(64.0) as u64) << 20,
         }
     }
 }

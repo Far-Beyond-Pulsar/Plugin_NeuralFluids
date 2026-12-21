@@ -1,0 +1,21 @@
+[package]
+name = "nf_core"
+version = "0.1.0"
+# No workspace inheritance: this crate is also a member of the engine's
+# workspace (`plugins/vendor/neural_fluids/feature` records the solver into
+# the frame), so its manifest stands on its own.
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[features]
+# The headless device, blocking readbacks and GPU timers of the standalone
+# workspace (tests, benches, showcase). An engine builds without it: the host
+# owns the device and nothing may wait on the GPU in a frame.
+default = ["standalone"]
+standalone = ["dep:pollster"]
+
+[dependencies]
+wgpu = "30"
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1", features = ["derive"] }

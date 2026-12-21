@@ -1,0 +1,14 @@
+[package]
+name = "nf_showcase"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+nf_core = { path = "../nf_core" }
+nf_solver = { path = "../nf_solver" }
+nf_render = { path = "../nf_render" }
+nf_report = { path = "../nf_report" }
+wgpu = { workspace = true }
+image = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "nf_render"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+[dependencies]
+nf_core = { path = "../nf_core" }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+image = { workspace = true }

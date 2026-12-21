@@ -1,0 +1,36 @@
+[package]
+name = "nf_final"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+default-run = "nf_final"
+
+# The final measurement pass: one binary, one sub-command per measurement group (`nf_final help`). Output is
+# long-format CSV in `sim/out/bench_final/` (schema: nf_report/SCHEMA.md); see `nf_final/NOTES.md`.
+[dependencies]
+nf_core = { path = "../nf_core" }
+nf_neural = { path = "../nf_neural" }
+nf_solver = { path = "../nf_solver" }
+nf_liquid = { path = "../nf_liquid" }
+nf_render = { path = "../nf_render" }
+nf_upres = { path = "../nf_upres" }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+nf_showcase = { path = "../nf_showcase" }
+image = { workspace = true }
+gif = "0.14"
+color_quant = "1"
+
+[[bin]]
+name = "assets"
+path = "src/bin/assets.rs"
+
+[[bin]]
+name = "nf_final"
+path = "src/main.rs"
+
+# The liquid's renders (`examples/liquid_hero.rs`, `examples/render_scenes.rs`) live here, not in nf_liquid:
+# nf_liquid is also a member of the engine's workspace, which must not reach the test renderer.
+[dev-dependencies]
+nf_report = { path = "../nf_report" }

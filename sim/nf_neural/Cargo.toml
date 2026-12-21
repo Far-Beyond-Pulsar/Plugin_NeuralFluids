@@ -1,0 +1,18 @@
+[package]
+name = "nf_neural"
+version = "0.1.0"
+# No workspace inheritance: the engine's workspace reads this manifest too (an optional, never enabled
+# dependency of nf_solver there), so it stands on its own.
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+autobins = false
+[dependencies]
+rayon = "1"
+bytemuck = { version = "1", features = ["derive"] }
+
+# Named `nfn_train`, not `train`: another crate of this workspace also has a `train` binary and both land in
+# the shared target directory as train.exe, so `cargo run --bin train` ran whichever was built last.
+[[bin]]
+name = "nfn_train"
+path = "src/bin/train/main.rs"

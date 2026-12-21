@@ -1,6 +1,8 @@
 //! The neural fluids pass: resolve, march, temporal and composite in one node.
 //!
 //! Per frame, on the graphics stream:
+//! 0. The simulated and liquid volumes' steps and their bands of the density
+//!    texture ([`crate::sim`]).
 //! 1. `cs_resolve`: the sun and each volume's local lights.
 //! 2. `cs_march` (the reduced grid): scatter and transmittance.
 //! 3. `cs_temporal`: blended with last frame's, reprojected at the in-scatter
@@ -22,13 +24,13 @@ use helio_frame_api::{gbuffer, history};
 use pulsar_scenedb::gpu::{BufferHandle, BufferKey};
 
 use crate::shapes::ShapeCache;
+use crate::sim::Simulations;
 use crate::weights::MlpWeights;
 use crate::{
-    NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, MAX_SHAPES, MAX_SIM_VOLUMES,
-    NEURAL_FLUIDS_HDR, NEURAL_FLUIDS_OBSTACLES, NEURAL_FLUIDS_VOLUMES, SIMULATED_SHAPE_KEY,
-    SHAPE_SIDE,
+    NeuralFluidsObstacleRow, NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY,
+    MAX_SHAPES, NEURAL_FLUIDS_HDR, NEURAL_FLUIDS_OBSTACLES, NEURAL_FLUIDS_VOLUMES,
+    SIMULATED_SHAPE_KEY, SHAPE_SIDE,
 };
-use crate::liquid;
 
 /// The first of the neural fluids debug views' modes.
 pub const DEBUG_VIEW_FIRST: u32 = 420;
@@ -55,11 +57,8 @@ fn debug_view_of(mode: u32) -> u32 {
 
 const WEIGHTS_FILE: &[u8] = include_bytes!("../assets/weights.bin");
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The simulation's fixed step in seconds.
-const SIM_DT: f32 = 1.0 / 60.0;
 /// `Resolved` in the march shader: four words, 64 counts, 256 light indices.
 const RESOLVED_BYTES: u64 = (4 + 64 + 256) * 4;
-const ROW_BYTES: u64 = std::mem::size_of::<NeuralFluidsVolumeRow>() as u64;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -79,48 +78,6 @@ struct Globals {
     // Four words: the shader's struct pads to its 16-byte alignment (96 bytes
     // in all), and this mirrors that size.
     _pad: [u32; 4],
-}
-
-/// `SimParams` in the simulation shader (`shaders/neural_fluids_sim.wgsl`).
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct SimParams {
-    side: u32,
-    bands: u32,
-    dt: f32,
-    time: f32,
-    /// xyz the wind's world direction (unit), w its speed in metres per second.
-    wind: [f32; 4],
-    turbulence: f32,
-    dissipation: f32,
-    inflow: f32,
-    frame: u32,
-    // Four words: the shader's struct pads to its 16-byte alignment (64 bytes
-    // in all), and this mirrors that size.
-    _pad: [u32; 4],
-}
-
-/// The simulated volumes' density: a ping-pong pair of 3D textures whose bands
-/// (a band is one volume's row index) stack along z like the shape atlas. Each
-/// view keeps its texture alive; `sim_write_idx` says which was written last.
-struct SimTextures {
-    side: u32,
-    bands: u32,
-    textures: [wgpu::Texture; 2],
-    views: [wgpu::TextureView; 2],
-}
-
-impl SimTextures {
-    /// The pair as `(read, write)` for this frame's step.
-    fn pair(&self, write_idx: usize) -> (&wgpu::TextureView, &wgpu::TextureView) {
-        let read = 1 - write_idx;
-        (&self.views[read], &self.views[write_idx])
-    }
-
-    /// The texture written most recently.
-    fn latest(&self, write_idx: usize) -> &wgpu::Texture {
-        &self.textures[write_idx]
-    }
 }
 
 #[repr(C)]
@@ -147,74 +104,117 @@ struct Targets {
     history: [wgpu::TextureView; 2],
 }
 
-/// The shape keys the live volume rows hold, read back without waiting.
-struct KeyReadback {
+/// A row buffer's rows, read back without waiting and without a submit of
+/// its own: [`RowReadback::update`] (prepare) asks for a copy when the
+/// buffer's version changed and no read is in flight, [`RowReadback::record`]
+/// (execute) records it into the frame's stream, the next `update` maps it
+/// (the frame was submitted by then) and a later one takes the rows once the
+/// map completed (the host polls the device). `generation` counts the reads
+/// that arrived.
+struct RowReadback<T> {
+    label: &'static str,
     staging: Option<wgpu::Buffer>,
     done: Arc<Mutex<Option<bool>>>,
-    in_flight: Option<(u64, u64)>,
+    state: ReadState,
     seen: Option<(u64, u64)>,
-    keys: Vec<u32>,
+    rows: Vec<T>,
+    generation: u64,
 }
 
-impl KeyReadback {
-    fn new() -> Self {
+/// Where a [`RowReadback`]'s read is.
+enum ReadState {
+    Idle,
+    /// To record: the source and its version.
+    Wanted(wgpu::Buffer, (u64, u64)),
+    /// Recorded into a frame not yet known to be submitted.
+    Copied((u64, u64)),
+    /// Mapping; the rows arrive with the map.
+    Mapping((u64, u64)),
+}
+
+impl<T: bytemuck::Pod> RowReadback<T> {
+    const ROW_BYTES: u64 = std::mem::size_of::<T>() as u64;
+
+    fn new(label: &'static str) -> Self {
         Self {
+            label,
             staging: None,
             done: Arc::default(),
-            in_flight: None,
+            state: ReadState::Idle,
             seen: None,
-            keys: Vec::new(),
+            rows: Vec::new(),
+            generation: 0,
         }
     }
 
-    fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rows: Option<&BufferHandle>) {
-        if let Some(version) = self.in_flight {
-            let finished = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(ok) = finished {
-                self.in_flight = None;
-                if let (true, Some(staging)) = (ok, self.staging.as_ref()) {
-                    if let Ok(data) = staging.slice(..).get_mapped_range() {
-                        self.keys = data
-                            .chunks_exact(ROW_BYTES as usize)
-                            .map(|row| bytemuck::pod_read_unaligned::<NeuralFluidsVolumeRow>(row))
-                            .filter(|row| row.enabled != 0)
-                            .map(|row| row.shape_key)
-                            .collect();
-                        self.seen = Some(version);
+    fn update(&mut self, device: &wgpu::Device, rows: Option<&BufferHandle>) {
+        match self.state {
+            // The frame that recorded the copy was submitted before this one
+            // prepares.
+            ReadState::Copied(version) => {
+                let done = self.done.clone();
+                self.staging
+                    .as_ref()
+                    .expect("copied into it")
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.is_ok());
+                    });
+                self.state = ReadState::Mapping(version);
+            }
+            ReadState::Mapping(version) => {
+                let finished = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(ok) = finished {
+                    self.state = ReadState::Idle;
+                    if let (true, Some(staging)) = (ok, self.staging.as_ref()) {
+                        if let Ok(data) = staging.slice(..).get_mapped_range() {
+                            self.rows.clear();
+                            // Mapped ranges are aligned for any row type.
+                            self.rows.extend_from_slice(bytemuck::cast_slice(&data));
+                            self.seen = Some(version);
+                            self.generation += 1;
+                        }
+                        staging.unmap();
                     }
-                    staging.unmap();
                 }
             }
+            ReadState::Idle | ReadState::Wanted(..) => {}
         }
         let Some(rows) = rows else {
-            self.keys.clear();
+            if !self.rows.is_empty() {
+                self.rows.clear();
+                self.generation += 1;
+            }
             self.seen = None;
+            if matches!(self.state, ReadState::Wanted(..)) {
+                self.state = ReadState::Idle;
+            }
             return;
         };
-        let version = (u64::from(rows.epoch), u64::from(rows.content_generation));
-        let size = rows.buffer.size() / ROW_BYTES * ROW_BYTES;
-        if self.in_flight.is_some() || self.seen == Some(version) || size == 0 {
+        let version = (rows.epoch, rows.content_generation);
+        let size = rows.buffer.size() / Self::ROW_BYTES * Self::ROW_BYTES;
+        let busy = matches!(self.state, ReadState::Copied(_) | ReadState::Mapping(_));
+        if busy || self.seen == Some(version) || size == 0 {
             return;
         }
         if self.staging.as_ref().is_none_or(|s| s.size() != size) {
             self.staging = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Neural Fluids Key Readback"),
+                label: Some(self.label),
                 size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }));
         }
-        let staging = self.staging.as_ref().expect("made above");
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&rows.buffer, 0, staging, 0, size);
-        queue.submit([encoder.finish()]);
-        let done = self.done.clone();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.is_ok());
-            });
-        self.in_flight = Some(version);
+        self.state = ReadState::Wanted(rows.buffer.clone(), version);
+    }
+
+    /// Record the copy asked for, if any, into the frame's stream.
+    fn record(&mut self, cmds: &mut helio_core::CommandRecorder<'_>) {
+        if let ReadState::Wanted(source, version) = &self.state {
+            let staging = self.staging.as_ref().expect("made with the wish");
+            cmds.copy_buffer_to_buffer(source, 0, staging, 0, staging.size());
+            self.state = ReadState::Copied(*version);
+        }
     }
 }
 
@@ -228,8 +228,6 @@ pub struct NeuralFluidsPass {
     resolve_pipeline: wgpu::ComputePipeline,
     march_pipeline: wgpu::ComputePipeline,
     march_layout: wgpu::BindGroupLayout,
-    sim_pipeline: wgpu::ComputePipeline,
-    sim_layout: wgpu::BindGroupLayout,
     temporal_pipeline: wgpu::ComputePipeline,
     temporal_layout: wgpu::BindGroupLayout,
     composite_pipeline: wgpu::RenderPipeline,
@@ -240,32 +238,30 @@ pub struct NeuralFluidsPass {
     globals: wgpu::Buffer,
     weights: wgpu::Buffer,
     resolved: wgpu::Buffer,
-    sim_params: wgpu::Buffer,
     temporal_params: wgpu::Buffer,
     composite_params: wgpu::Buffer,
     fallback_lights: wgpu::Buffer,
     fallback_matrices: wgpu::Buffer,
     fallback_reprojection: wgpu::Buffer,
-    /// Stands in for an obstacle buffer no join published (no physics plugin).
-    fallback_obstacles: wgpu::Buffer,
     fallback_shadow: wgpu::TextureView,
     /// Stands in for the simulation's density until a volume simulates.
     fallback_density: wgpu::TextureView,
 
     cache: GpuCache,
     shapes: ShapeCache,
-    keys: KeyReadback,
+    /// The volume rows, read back without waiting (their shape keys for the
+    /// atlas, the simulated ones' authoring and boxes for the solvers).
+    volumes: RowReadback<NeuralFluidsVolumeRow>,
+    /// The shape keys of the live rows (from `volumes`).
+    keys: Vec<u32>,
+    keys_generation: u64,
+    /// The placed obstacle rows, read back while a volume simulates.
+    obstacles: RowReadback<NeuralFluidsObstacleRow>,
     liveness: helio_core::SceneBufferLiveness,
-    /// The simulated volumes' density grids, made when one goes live and
-    /// remade when the resolution or the band count outgrows them.
-    sim_textures: Option<SimTextures>,
-    /// The liquid volumes' particle simulation (None while no volume is a
-    /// liquid).
-    liquid: Option<liquid::Liquid>,
-    /// Whether any live volume row asks for simulation (the key readback's).
+    /// The simulated and liquid volumes' solvers and their density bands.
+    sims: Simulations,
+    /// Whether any live volume row asks for simulation (the readback's).
     simulating: bool,
-    sim_write_idx: usize,
-    sim_time: f32,
     targets: Option<Targets>,
     quiet: bool,
     debug_mode: u32,
@@ -449,40 +445,6 @@ impl NeuralFluidsPass {
             pipeline(&march_shader, &march_pl, "Neural Fluids Resolve", "cs_resolve");
         let march_pipeline = pipeline(&march_shader, &march_pl, "Neural Fluids March", "cs_march");
 
-        // The simulation: the volume rows and the placed obstacle rows in,
-        // last frame's density band out, this frame's into the other texture.
-        let sim_shader = helio_core::shader::module_with(
-            device,
-            "Neural Fluids Sim",
-            helio_core::include_wgsl!("../shaders/neural_fluids_sim.wgsl"),
-            &[crate::VOLUME_ROW_SNIPPET],
-        );
-        let sim_layout = layout(
-            "Neural Fluids Sim BGL",
-            &[
-                entry(0, compute, uniform),
-                entry(1, compute, ro),
-                entry(2, compute, ro),
-                entry(
-                    3,
-                    compute,
-                    texture_ty(float(true), wgpu::TextureViewDimension::D3),
-                ),
-                entry(4, compute, filtering),
-                entry(5, compute, wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    view_dimension: wgpu::TextureViewDimension::D3,
-                }),
-            ],
-        );
-        let sim_pipeline = pipeline(
-            &sim_shader,
-            &pipeline_layout(&sim_layout),
-            "Neural Fluids Sim",
-            "cs_simulate",
-        );
-
         let temporal_shader = helio_core::shader::module_with(
             device,
             "Neural Fluids Temporal",
@@ -605,8 +567,8 @@ impl NeuralFluidsPass {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             });
-        // Stands in for the simulation's density and for an obstacle buffer no
-        // join published: 1x1x1 of zeros, which reads as no medium and no wall.
+        // Stands in for the simulation's density: 1x1x1 of zeros, which reads
+        // as no medium.
         let empty_3d = |label: &str, format: wgpu::TextureFormat| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -636,8 +598,6 @@ impl NeuralFluidsPass {
             resolve_pipeline,
             march_pipeline,
             march_layout,
-            sim_pipeline,
-            sim_layout,
             temporal_pipeline,
             temporal_layout,
             composite_pipeline,
@@ -657,10 +617,15 @@ impl NeuralFluidsPass {
                 RESOLVED_BYTES,
                 wgpu::BufferUsages::STORAGE,
             ),
-            sim_params: buffer(device, "Neural Fluids Sim Params", 64, uniform_usage),
             temporal_params: buffer(device, "Neural Fluids Temporal Params", 16, uniform_usage),
             composite_params: buffer(device, "Neural Fluids Composite Params", 16, uniform_usage),
-            fallback_lights: buffer(device, "Neural Fluids No Lights", 128, storage),
+            // One zeroed light (no scene lights published).
+            fallback_lights: buffer(
+                device,
+                "Neural Fluids No Lights",
+                helio_light_api::GPU_LIGHT_BYTES as u64,
+                storage,
+            ),
             fallback_matrices: buffer(device, "Neural Fluids No Shadow Matrices", 96, storage),
             fallback_reprojection: buffer(
                 device,
@@ -668,19 +633,17 @@ impl NeuralFluidsPass {
                 history::HistoryReprojection::BYTES,
                 uniform_usage,
             ),
-            // One zeroed obstacle row: an unplaced row pushes nothing.
-            fallback_obstacles: buffer(device, "Neural Fluids No Obstacles", 80, storage),
             fallback_shadow,
             fallback_density,
             cache: GpuCache::new(),
             shapes: ShapeCache::default(),
-            keys: KeyReadback::new(),
+            volumes: RowReadback::new("Neural Fluids Volume Readback"),
+            keys: Vec::new(),
+            keys_generation: 0,
+            obstacles: RowReadback::new("Neural Fluids Obstacle Readback"),
             liveness: helio_core::SceneBufferLiveness::default(),
-            sim_textures: None,
+            sims: Simulations::default(),
             simulating: false,
-            liquid: None,
-            sim_write_idx: 0,
-            sim_time: 0.0,
             targets: None,
             quiet: true,
             debug_mode: 0,
@@ -761,99 +724,16 @@ impl NeuralFluidsPass {
         self.history_valid = false;
     }
 
-    /// The simulation's density grids at the settings' resolution, made or
-    /// remade (and zeroed) when they do not exist yet or outgrew them.
-    fn ensure_sim_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let side = self.settings.sim_side.clamp(8, 256);
-        // Bands grow with the highest simulated row; a band is a row index.
-        let bands = self
-            .keys
-            .keys
-            .iter()
-            .rposition(|&k| k == SIMULATED_SHAPE_KEY || k == LIQUID_SHAPE_KEY)
-            .map_or(1, |row| (row + 1).min(MAX_SIM_VOLUMES as usize))
-            as u32;
-        if let Some(textures) = self.sim_textures.as_ref() {
-            if textures.side == side && textures.bands >= bands {
-                return;
-            }
-        }
-        let make = |label: &str| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: side * bands,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: FORMAT,
-                // COPY_DST: the zeroed buffer that empties a fresh grid.
-                // COPY_SRC: reading the density back (tests, debug views).
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })
-        };
-        let read = make("Neural Fluids Sim Density Read");
-        let write = make("Neural Fluids Sim Density Write");
-        // Both start empty: the first step advects nothing into a fresh grid.
-        // A zeroed buffer copied over both (the device need not have the
-        // clear-texture feature); wgpu keeps it alive until the copy runs.
-        let row_bytes = side * 8;
-        let zeros = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Neural Fluids Sim Density Zeros"),
-            size: u64::from(row_bytes) * u64::from(side) * u64::from(side) * u64::from(bands),
-            usage: wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for texture in [&read, &write] {
-            encoder.copy_buffer_to_texture(
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &zeros,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row_bytes),
-                        rows_per_image: Some(side),
-                    },
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: side * bands,
-                },
-            );
-        }
-        queue.submit([encoder.finish()]);
-        let views = [
-            read.create_view(&Default::default()),
-            write.create_view(&Default::default()),
-        ];
-        self.sim_textures = Some(SimTextures {
-            side,
-            bands,
-            textures: [read, write],
-            views,
-        });
-        self.sim_write_idx = 0;
+    /// The simulated volumes' density texture (bands stacked along z, a
+    /// band per row index), for tests and debug views. `None` until a volume
+    /// simulates.
+    pub fn sim_density(&self) -> Option<&wgpu::Texture> {
+        self.sims.texture()
     }
 
-    /// The simulation's density texture as written most recently, for tests
-    /// and debug views. `None` until a volume simulates.
-    pub fn sim_density(&self) -> Option<&wgpu::Texture> {
-        let textures = self.sim_textures.as_ref()?;
-        Some(textures.latest(self.sim_write_idx))
+    /// The simulated and liquid volumes (tests: whether a solver is live).
+    pub fn simulations(&self) -> &Simulations {
+        &self.sims
     }
 }
 
@@ -925,18 +805,41 @@ impl RenderPass for NeuralFluidsPass {
         let rows = ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_VOLUMES));
         self.liveness.update(ctx.device, ctx.queue, rows);
         let live = rows.is_some_and(|handle| self.liveness.maybe_live(handle));
-        self.keys
-            .update(ctx.device, ctx.queue, rows.filter(|_| live));
-        self.shapes.update(ctx.device, ctx.queue, &self.keys.keys);
+        self.volumes.update(ctx.device, rows.filter(|_| live));
+        if self.keys_generation != self.volumes.generation {
+            self.keys_generation = self.volumes.generation;
+            self.keys.clear();
+            self.keys.extend(
+                self.volumes
+                    .rows
+                    .iter()
+                    .filter(|row| row.enabled != 0)
+                    .map(|row| row.shape_key),
+            );
+        }
+        self.shapes.update(ctx.device, ctx.queue, &self.keys);
         // A simulated volume needs no atlas shape: its density comes from the
         // simulation's texture. Nothing to draw until a volume is live and
         // either its shape or the simulation is ready.
-        self.simulating =
-            live && (self.keys.keys.contains(&SIMULATED_SHAPE_KEY)
-                || self.keys.keys.contains(&LIQUID_SHAPE_KEY));
-        if self.simulating {
-            self.ensure_sim_textures(ctx.device, ctx.queue);
-        }
+        self.simulating = live
+            && (self.keys.contains(&SIMULATED_SHAPE_KEY) || self.keys.contains(&LIQUID_SHAPE_KEY));
+        // The colliders the solvers keep out of: read only while one simulates.
+        let obstacles = ctx
+            .scene_buffers
+            .get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES))
+            .filter(|_| self.simulating);
+        self.obstacles.update(ctx.device, obstacles);
+        let rows: &[NeuralFluidsVolumeRow] = if self.simulating { &self.volumes.rows } else { &[] };
+        self.sims.prepare(
+            ctx.device,
+            ctx.queue,
+            &self.settings,
+            rows,
+            self.volumes.generation,
+            &self.obstacles.rows,
+            self.obstacles.generation,
+            ctx.time_delta,
+        );
         let atlas_ready = self.shapes.atlas().is_some();
         self.quiet = !live || (!atlas_ready && !self.simulating);
         Ok(())
@@ -963,6 +866,12 @@ impl RenderPass for NeuralFluidsPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        // The row reads ride the frame's stream, quiet or not.
+        {
+            let mut cmds = ctx.graphics_cmds();
+            self.volumes.record(&mut cmds);
+            self.obstacles.record(&mut cmds);
+        }
         if self.pass_through(ctx.registry).is_some() {
             return Ok(());
         }
@@ -1021,11 +930,8 @@ impl RenderPass for NeuralFluidsPass {
                 local_lights: u32::from(self.settings.local_lights),
                 atlas_side: SHAPE_SIDE,
                 atlas_slots: slots,
-                sim_side: self
-                    .sim_textures
-                    .as_ref()
-                    .map_or(0, |t| t.side),
-                sim_bands: self.sim_textures.as_ref().map_or(0, |t| t.bands),
+                sim_side: self.sims.band().map_or(0, |(_, side, _)| side),
+                sim_bands: self.sims.band().map_or(0, |(_, _, bands)| bands),
                 _pad: [0; 4],
             }),
         );
@@ -1073,14 +979,6 @@ impl RenderPass for NeuralFluidsPass {
         else {
             return Ok(());
         };
-        // The colliders' placed obstacle rows; with no physics plugin the join
-        // publishes an empty table, and without even that one zeroed row.
-        let obstacles = ctx
-            .scene_buffers
-            .get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES))
-            .map(|h| h.buffer.clone())
-            .unwrap_or_else(|| self.fallback_obstacles.clone());
-
         self.cache.end_frame();
         let group = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
             self.cache.bind_group(
@@ -1092,103 +990,15 @@ impl RenderPass for NeuralFluidsPass {
                 },
             )
         };
-        // The simulation steps before the march reads what it wrote: last
-        // frame's density in, this frame's into the other texture of the pair.
-        let sim_density = if self.simulating {
-            let Some(textures) = self.sim_textures.as_ref() else {
-                return Ok(());
-            };
-            let (side, bands) = (textures.side, textures.bands);
-            let next = self.sim_write_idx ^ 1;
-            self.sim_write_idx = next;
-            let (read_view, write_view) = textures.pair(next);
-            // A fixed step: the fog evolves at one rate whatever the frame
-            // rate is, and a slow frame never takes an oversized advection.
-            let dt = SIM_DT;
-            self.sim_time += dt;
-            let yaw = self.settings.wind_yaw_deg.to_radians();
-            ctx.queue.write_buffer(
-                &self.sim_params,
-                0,
-                bytemuck::bytes_of(&SimParams {
-                    side,
-                    bands,
-                    dt,
-                    time: self.sim_time,
-                    wind: [yaw.cos(), 0.0, yaw.sin(), self.settings.wind_speed],
-                    turbulence: self.settings.turbulence,
-                    dissipation: self.settings.dissipation,
-                    inflow: 1.0,
-                    frame: self.frame,
-                    _pad: [0; 4],
-                }),
-            );
-            let sim_group = group(
-                &self.sim_layout,
-                &[
-                    bind(0, self.sim_params.as_entire_binding()),
-                    bind(1, rows.as_entire_binding()),
-                    bind(2, obstacles.as_entire_binding()),
-                    bind(3, view(read_view)),
-                    bind(4, wgpu::BindingResource::Sampler(&self.linear_sampler)),
-                    bind(5, view(write_view)),
-                ],
-            );
-            {
-                let mut cmds = ctx.graphics_cmds();
-                let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Neural Fluids Sim"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.sim_pipeline);
-                pass.set_bind_group(0, &sim_group, &[]);
-                let tiles = side.div_ceil(4);
-                pass.dispatch_workgroups(tiles, tiles, (bands * side).div_ceil(4));
-            }
-            // The liquid volumes: their particles step into the same write
-            // texture (the march reads a liquid row's band like a simulated
-            // one's). The bind groups are made against the textures in their
-            // array order, so the parity is this frame's write index.
-            let liquid_bands: Vec<u32> = self
-                .keys
-                .keys
-                .iter()
-                .enumerate()
-                .filter(|(_, k)| **k == LIQUID_SHAPE_KEY)
-                .map(|(i, _)| i as u32)
-                .filter(|&i| (i as usize) < bands as usize)
-                .collect();
-            if !liquid_bands.is_empty() {
-                let textures = self.sim_textures.as_ref().expect("sim textures");
-                liquid::ensure(
-                    &mut self.liquid,
-                    device,
-                    side,
-                    bands,
-                    &liquid_bands,
-                    self.settings.liquid_particles,
-                    self.settings.liquid_radius,
-                    &rows,
-                    &obstacles,
-                    [textures.views[0].clone(), textures.views[1].clone()],
-                );
-                liquid::step(
-                    &mut self.liquid,
-                    device,
-                    ctx.queue,
-                    SIM_DT,
-                    self.settings.liquid_viscosity,
-                    self.settings.liquid_radius,
-                    1.0,
-                    next,
-                    side,
-                    bands,
-                );
-            }
-            Some(write_view.clone())
-        } else {
-            None
-        };
+        // The simulations step before the march reads their bands.
+        if self.simulating {
+            let mut cmds = ctx.graphics_cmds();
+            self.sims.execute(device, ctx.queue, &mut cmds);
+        }
+        let sim_density = self
+            .simulating
+            .then(|| self.sims.band().map(|(view, _, _)| view.clone()))
+            .flatten();
 
         let march_group = group(
             &self.march_layout,
