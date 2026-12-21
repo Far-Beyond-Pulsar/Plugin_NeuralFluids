@@ -48,21 +48,29 @@ volume drift 0.22 / 0.23 / 0.068 / 0.067 / 0.053 (ppc 4 leaves holes: drift is m
 
 | level | projection | other | 128^3 plume ms (min) | RT 128^3 | pillars 128^3 | error vs faithful (plume / RT / pillars, 128^3) | max div/\|D\| plume 128^3 |
 |---|---|---|---|---|---|---|---|
-| Fastest | 1xV22 | cull(1e-3) + f16 velocity & species + Euler | 1.55 | 1.78 | 1.98 | 0.45 / 0.16 / 0.025 | 0.33 |
-| Fast | 1xV22 | Euler | 1.70 | 1.55 | 1.71 | 0.45 / 0.17 / 0.025 | 0.32 |
-| Balanced | 1xV22 | - | 1.74 | 1.60 | 1.73 | 0.11 / 0.14 / 1.8e-3 | 0.23 |
-| Faithful (default) | 2xV22 | - | 2.23 | 2.09 | 2.22 | 0 | 1.1e-2 |
-| Max | 3xV22 | W-cycle (1 level) + RK3 | 3.32 | 3.23 | 3.32 | 0.07 / 0.14 / 1.4e-2 | 8.7e-4 |
+| Fastest | 1xV22 | cull(1e-3) + f16 velocity & species + Euler | 1.36 | 1.78 | 1.84 | 0.45 / 0.16 / 0.025 | 0.33 |
+| Fast | 1xV22 | Euler | 1.42 | 1.41 | 1.42 | 0.45 / 0.17 / 0.025 | 0.32 |
+| Balanced | 1xV22 | - | 1.48 | 1.49 | 1.48 | 0.11 / 0.14 / 1.8e-3 | 0.23 |
+| Faithful (default) | 2xV22 | - | 1.79 | 1.95 | 1.95 | 0 | 1.1e-2 |
+| Max | 3xV22 | W-cycle (1 level) + RK3 | 2.91 | 2.94 | 2.91 | 0.07 / 0.14 / 1.4e-2 | 8.7e-4 |
+
+Times re-measured on the fused build (2026-12-21 afternoon, `bench_settings`, min over 5 alternating rounds, GPU at 2-16 % before the
+run); errors and divergence came out the same as the first run. The first run (pre-fusion) had 1.55 / 1.70 / 1.74 / 2.23 / 3.32 ms on the
+plume. Medians are steadier than these minima: plume 1.79 / 1.46 / 1.52 / 1.83 / 2.96 ms, so on the plume Fastest has the lowest minimum
+and one of the highest medians.
 
 Errors are species L1 against the Faithful run after 130 steps of a chaotic scene (RT and plume diverge
 trajectory-wise from any perturbation, hence the large plume/RT figures: Max also shows 0.07/0.14 for that
 reason). Mass: RT closed-box drift is -2.2e-6 (faithful), -7.8e-3..-3.8e-2 at Fastest/Fast. All 64^3 and 128^3 rows,
 medians and fps are in `sim/out/bench/settings.csv`.
 
-Honest reading: the projection cycle count is what buys speed (about 22-25 % per cycle removed at 128^3).
-Culling and f16 reads did NOT pay at default tile thresholds on these scenes (Fastest is not faster than
-Balanced except on the plume); culling pays on a sparse plume with an aggressive species threshold (1.44x whole
-step). Each cycle saved costs divergence (2.0e-3 -> 2.3e-2 at 64^3) and the plume is the most sensitive.
+Honest reading: the projection cycle count is what buys speed (one V(2,2) cycle is 0.47 ms of a 2.0 ms step at 128^3, about 23 %;
+22-25 % in the first run). Culling and f16 reads did NOT pay at default tile thresholds on these scenes (Fastest is not faster than
+Balanced except in the plume's minimum); culling pays on a sparse plume with an aggressive species threshold (1.44x whole
+step). One option at a time on the Faithful plume (`nf_final presets`, three runs of 3 interleaved rounds, medians, 128^3 / 64^3, change in
+step time): default culling +14 % / +20 %, culling with species threshold 1e-2 and the speed test off -17 % / +12 %, f16 velocity +4 % / +5 %,
+f16 species +0 % / +4 %, f16 both +13 % / +18 %, W-cycle (1 level) +14 % / +46 %, lag 2 -3 % / +0 %, lag 2 with 2 sweeps -2 % / +0 %,
+early-out 0.1 -6 % / +9 %. Each cycle saved costs divergence (2.0e-3 -> 2.3e-2 at 64^3) and the plume is the most sensitive.
 
 ## Limitations
 

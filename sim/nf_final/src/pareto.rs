@@ -2,7 +2,7 @@
 //! Each scene is stepped 100 times with the projection under test; every 10 steps the accuracy of that projection is
 //! measured on the live state (max|div|/max|D| after the projection, L2 residual relative to |D|); the time is the
 //! whole projection stage (divergence + solve + gradient) by timestamps on the final state, 60 runs after a warm-up.
-//! Two passes over all configurations (A,B,A,B...) are averaged for the time.
+//! Three passes over all configurations (A,B,C..,A,B,C..) are pooled for the time (per-pass medians in the raw CSV).
 use crate::*;
 use nf_core::GpuTimer;
 use nf_neural::net::Net;
@@ -15,35 +15,71 @@ struct Cfg {
     group: &'static str,
     label: String,
     kind: ProjectionKind,
-    /// 0 none, 1 budget net, 2 large net
+    /// 0 none, 1 budget net, 2 large net, 3 shape proxy of the round-2 3,588-MAC correction net (timing only)
     net: u8,
     mg: Option<(u32, u32, u32)>,
+    /// W-cycle on the first `w` coarse levels (multigrid only)
+    w: Option<u32>,
+}
+
+/// Timing proxy of `pressure_real_3588.nfw`: the GPU kernel takes 10 input channels, no residual channel and no
+/// delta output, so the 11th input channel's weights are dropped and the delta flag cleared. The kernel pads the
+/// input to 12 channels (3 vec4) either way, so every convolution does the same work as the real net; what is
+/// missing is the residual input `D - A q_prev` (one stencil pass) and the add of `q_prev`. Its accuracy is NOT the
+/// 3,588 net's: only `ms_median` of this configuration is meaningful.
+fn corr3588_proxy() -> Net {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nf_neural/weights/pressure_real_3588.nfw");
+    let real = Net::load(&path).expect("pressure_real_3588.nfw");
+    assert_eq!(real.cfg.in_ch, 11);
+    let mut cfg = real.cfg.clone();
+    cfg.in_ch = 10;
+    cfg.delta = false;
+    let mut p = Net::new(cfg, 0);
+    assert_eq!(p.layers.len(), real.layers.len());
+    for (lp, lr) in p.layers.clone().iter().zip(&real.layers) {
+        let k3 = lr.k * lr.k * lr.k;
+        for o in 0..lr.cout {
+            for i in 0..lp.cin {
+                for t in 0..k3 {
+                    p.theta[lp.w_off + (o * lp.cin + i) * k3 + t] = real.theta[lr.w_off + (o * lr.cin + i) * k3 + t];
+                }
+            }
+            p.theta[lp.b_off + o] = real.theta[lr.b_off + o];
+        }
+    }
+    p
 }
 
 fn configs() -> Vec<Cfg> {
-    let mut v = vec![Cfg { group: "overhead", label: "div+grad only".into(), kind: ProjectionKind::Jacobi { iters: 0 }, net: 0, mg: None }];
+    let mut v = vec![Cfg { group: "overhead", label: "div+grad only".into(), kind: ProjectionKind::Jacobi { iters: 0 }, net: 0, mg: None, w: None }];
     for it in [4u32, 8, 16, 32, 64, 128] {
-        v.push(Cfg { group: "jacobi", label: format!("Jacobi {it}"), kind: ProjectionKind::Jacobi { iters: it }, net: 0, mg: None });
+        v.push(Cfg { group: "jacobi", label: format!("Jacobi {it}"), kind: ProjectionKind::Jacobi { iters: it }, net: 0, mg: None, w: None });
     }
     for it in [1u32, 2, 4, 8, 16, 32] {
-        v.push(Cfg { group: "rbgs", label: format!("RBGS {it}"), kind: ProjectionKind::Rbgs { iters: it }, net: 0, mg: None });
+        v.push(Cfg { group: "rbgs", label: format!("RBGS {it}"), kind: ProjectionKind::Rbgs { iters: it }, net: 0, mg: None, w: None });
     }
     for n in [1u32, 2, 3, 4] {
-        v.push(Cfg { group: "multigrid_v22", label: format!("MG {n}xV(2,2)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 2, post: 2 }, net: 0, mg: None });
+        v.push(Cfg { group: "multigrid_v22", label: format!("MG {n}xV(2,2)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 2, post: 2 }, net: 0, mg: None, w: None });
     }
     for n in [1u32, 2, 3, 4] {
-        v.push(Cfg { group: "multigrid_v11", label: format!("MG {n}xV(1,1)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 1, post: 1 }, net: 0, mg: None });
+        v.push(Cfg { group: "multigrid_v11", label: format!("MG {n}xV(1,1)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 1, post: 1 }, net: 0, mg: None, w: None });
+    }
+    for n in [1u32, 2] {
+        v.push(Cfg { group: "multigrid_w22", label: format!("MG {n}xW(2,2)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 2, post: 2 }, net: 0, mg: None, w: Some(1) });
     }
     for k in [0u32, 1, 2, 4, 8] {
-        v.push(Cfg { group: "neural", label: format!("Neural+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 1, mg: None });
+        v.push(Cfg { group: "neural", label: format!("Neural+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 1, mg: None, w: None });
     }
     for k in [0u32, 2, 4] {
-        v.push(Cfg { group: "neural_large", label: format!("NeuralLarge+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 2, mg: None });
+        v.push(Cfg { group: "neural_large", label: format!("NeuralLarge+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 2, mg: None, w: None });
     }
     for (a, b, c) in [(1u32, 2u32, 2u32), (1, 1, 1), (2, 1, 1)] {
-        v.push(Cfg { group: "neural_mg", label: format!("Neural+{a}xV({b},{c})"), kind: ProjectionKind::Neural { polish_sweeps: 0 }, net: 1, mg: Some((a, b, c)) });
+        v.push(Cfg { group: "neural_mg", label: format!("Neural+{a}xV({b},{c})"), kind: ProjectionKind::Neural { polish_sweeps: 0 }, net: 1, mg: Some((a, b, c)), w: None });
     }
-    v.push(Cfg { group: "exact", label: "Exact PCG".into(), kind: ProjectionKind::Exact, net: 0, mg: None });
+    for k in [0u32, 2] {
+        v.push(Cfg { group: "corr3588_timing", label: format!("Corr3588 shape+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 3, mg: None, w: None });
+    }
+    v.push(Cfg { group: "exact", label: "Exact PCG".into(), kind: ProjectionKind::Exact, net: 0, mg: None, w: None });
     v
 }
 
@@ -95,12 +131,18 @@ struct Acc {
     mres: Vec<f64>,
 }
 
-fn prepare(gpu: &Arc<Gpu>, build: Build, dims: [u32; 3], c: &Cfg, budget: &Net, large: &Net) -> FluidSystem {
+fn prepare(gpu: &Arc<Gpu>, build: Build, dims: [u32; 3], c: &Cfg, budget: &Net, large: &Net, corr: &Net) -> FluidSystem {
     let mut s = build(gpu, dims);
     s.set_projection(c.kind);
+    if let Some(l) = c.w {
+        let mut q = s.cfg.quality.clone();
+        q.projection.cycle = CycleKind::W { levels: l };
+        s.set_quality(q);
+    }
     match c.net {
         1 => s.proj.install_neural(budget).unwrap(),
         2 => s.proj.install_neural(large).unwrap(),
+        3 => s.proj.install_neural(corr).unwrap(),
         _ => {}
     }
     s.proj.neural_mg = c.mg;
@@ -110,9 +152,10 @@ fn prepare(gpu: &Arc<Gpu>, build: Build, dims: [u32; 3], c: &Cfg, budget: &Net, 
 pub fn run(gpu: &Arc<Gpu>) {
     let budget = Net::from_bytes(EMBEDDED_BUDGET).unwrap();
     let large = Net::from_bytes(EMBEDDED_LARGE).unwrap();
+    let corr = corr3588_proxy();
     let cfgs = configs();
     let mut csv = Csv::new("projection_pareto", gpu);
-    csv.comment("closed loop on real solver states, 4 cubic scenes (smoke plume, hot plume, Rayleigh-Taylor, vortex ring) for the Pareto rows; 6 scenes in raw/closed_loop_final.csv.\nresidual_rel = geometric mean over scenes of the median (over 10 samples every 10 steps) of the relative L2 residual |Aq-D|/|D| after the projection; div_rel = same for max|div|/max|D|. ms_median = mean over scenes of the median GPU ms of div+solve+gradient (timestamps, 60 runs x 2 passes). Pareto rows exclude div+grad only (reported as bench projection_overhead).");
+    csv.comment("closed loop on real solver states, 4 cubic scenes (smoke plume, hot plume, Rayleigh-Taylor, vortex ring) for the Pareto rows; 6 scenes in raw/closed_loop_final.csv.\nresidual_rel = geometric mean over scenes of the median (over 10 samples every 10 steps) of the relative L2 residual |Aq-D|/|D| after the projection; div_rel = same for max|div|/max|D|. ms_median = mean over scenes of the median GPU ms of div+solve+gradient (timestamps, 60 runs x 3 interleaved passes, pooled). Pareto rows exclude div+grad only (reported as bench projection_overhead).");
     let mut raw = String::from("group,label,kind,net,grid,scene,steps,ms_median,ms_min,ms_max,ms_p95,div_over_maxD_median,div_over_maxD_p95,l2_res_median,l2_res_p95,maxres_over_maxD_median,gpu_util_before\n");
     for tier in [64u32, 128] {
         let bench = if tier == 64 { "projection_pareto" } else { "projection_pareto_128" };
@@ -121,14 +164,16 @@ pub fn run(gpu: &Arc<Gpu>) {
         let sc = scenes_for(tier);
         let mut accs: Vec<Vec<Option<Acc>>> = vec![];
         let mut times: Vec<Vec<Vec<f64>>> = vec![vec![vec![]; cfgs.len()]; sc.len()];
-        for pass in 0..2 {
+        // per-pass median GPU ms, [scene][config][pass]
+        let mut pm: Vec<Vec<Vec<f64>>> = vec![vec![vec![]; cfgs.len()]; sc.len()];
+        for pass in 0..3 {
             for (si, (name, build, dt, dims)) in sc.iter().enumerate() {
                 if pass == 0 {
                     accs.push((0..cfgs.len()).map(|_| None).collect());
                 }
                 eprintln!("=== pass {pass} {name} {dims:?}");
                 for (ci, c) in cfgs.iter().enumerate() {
-                    let mut s = prepare(gpu, *build, *dims, c, &budget, &large);
+                    let mut s = prepare(gpu, *build, *dims, c, &budget, &large, &corr);
                     let (mut div, mut l2, mut mres) = (vec![], vec![], vec![]);
                     for k in 1..=100 {
                         s.step(*dt);
@@ -142,6 +187,7 @@ pub fn run(gpu: &Arc<Gpu>) {
                     }
                     gpu.sync();
                     let t = time_projection(&mut s, 60);
+                    pm[si][ci].push(pct(&t, 0.5));
                     times[si][ci].extend(t);
                     if pass == 0 {
                         accs[si][ci] = Some(Acc { div, l2, mres });
@@ -180,9 +226,15 @@ pub fn run(gpu: &Arc<Gpu>) {
                 continue;
             }
             csv.row(bench, c.group, v, "ms_median", ms_m, "ms");
-            csv.row(bench, c.group, v, "residual_rel", l2_m, "|Aq-D|/|D|");
-            csv.row(bench, c.group, v, "div_rel", div_m, "max|div|/max|D|");
-            csv.row(bench, c.group, v, "maxres_rel", gmean(&mr), "max|Aq-D|/max|D|");
+            for p in 0..3 {
+                csv.row(bench, c.group, v, &format!("ms_pass{p}"), mean(&(0..4).map(|si| pm[si][ci][p]).collect::<Vec<_>>()), "ms");
+            }
+            // the correction-net proxy runs without its residual input: its accuracy means nothing, only its time
+            if c.net != 3 {
+                csv.row(bench, c.group, v, "residual_rel", l2_m, "|Aq-D|/|D|");
+                csv.row(bench, c.group, v, "div_rel", div_m, "max|div|/max|D|");
+                csv.row(bench, c.group, v, "maxres_rel", gmean(&mr), "max|Aq-D|/max|D|");
+            }
             csv.row(bench, c.group, v, "solve_ms_median", ms_m - mean(&overhead[..4]), "ms");
             csv.util(bench, c.group, v, ub, ua);
             eprintln!("{tier}^3 {:22} {ms_m:7.3} ms  div/|D| {div_m:.2e}  l2 {l2_m:.2e}", c.label);

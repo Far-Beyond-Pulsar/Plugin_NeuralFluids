@@ -37,7 +37,9 @@ pressure, divergence and density slices.
 | | |
 |---|---|
 | ![](sim/docs/images/anim/hero_waterfall_rocks_debug.gif) | ![](sim/docs/images/anim/hero_ball_splash_debug.gif) |
-| ![](sim/docs/images/debug/plume_sphere_debug_0099.png) | ![](sim/docs/images/debug/hero_ball_splash_debug_030.png) |
+| ![](sim/docs/images/anim/plume_sphere_debug.gif) | ![](sim/docs/images/anim/hot_plume_box_debug.gif) |
+| ![](sim/docs/images/anim/gas_pour_debug.gif) | ![](sim/docs/images/anim/pillar_wind_debug.gif) |
+| ![](sim/docs/images/anim/vortex_rings_debug.gif) | ![](sim/docs/images/anim/sphere_wake_debug.gif) |
 
 ## Performance at a glance
 
@@ -58,7 +60,7 @@ trained the learned components, measured them against that core on real solver s
 | learned component | verdict (measured) |
 |---|---|
 | **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](sim/nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
-| **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](sim/nf_upres/RESULTS.md) | Helps a little: about 12 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Opt-in. |
+| **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](sim/nf_upres/RESULTS.md) | Helps a little: the round-2 2x net is 12.5 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Not loaded by default: the solver's `Upsampler` hook defaults to trilinear and the engine does not build the upscaler. |
 | **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is; GPU/CPU parity tested, on/off switch measured (15-35 percent of render time). No comparison to a reference path tracer exists yet. |
 
 The default configuration is therefore the fast, accurate classical path. In the engine, the learned projection is not

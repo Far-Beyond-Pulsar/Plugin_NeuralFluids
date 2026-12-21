@@ -17,7 +17,7 @@ rendered by the crate's own renderer, and every number was measured by a program
 > | learned component | verdict (measured) |
 > |---|---|
 > | **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
-> | **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](nf_upres/RESULTS.md) | Helps a little: about 12 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Opt-in. |
+> | **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](nf_upres/RESULTS.md) | Helps a little: the round-2 2x net is 12.5 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Opt-in. |
 > | **Learned multiple-scattering network** (12-16-16-2 MLP from the earlier plugin, in the volume renderer) | Used as is; GPU/CPU parity tested, on/off switch measured (15-35 percent of render time). No comparison to a reference path tracer exists yet. |
 >
 > The default configuration is therefore the fast, accurate classical path; the learned parts are
@@ -54,6 +54,9 @@ vorticity, pressure, divergence and density slices, with colour bars and a stats
 | | |
 |---|---|
 | ![](docs/images/anim/hero_waterfall_rocks_debug.gif) | ![](docs/images/anim/hero_ball_splash_debug.gif) |
+| ![](docs/images/anim/plume_sphere_debug.gif) | ![](docs/images/anim/hot_plume_box_debug.gif) |
+| ![](docs/images/anim/gas_pour_debug.gif) | ![](docs/images/anim/pillar_wind_debug.gif) |
+| ![](docs/images/anim/vortex_rings_debug.gif) | ![](docs/images/anim/sphere_wake_debug.gif) |
 
 Stills: [Rayleigh-Taylor](docs/images/debug/rayleigh_taylor_debug_0099.png) ·
 [plume](docs/images/debug/plume_sphere_debug_0099.png) ·
@@ -139,14 +142,16 @@ CPU against conjugate-gradient ground truth (supervised loss plus residual loss)
 projection states dumped from the real gas and liquid solver. The GPU kernel matches the CPU reference to 7.5e-6
 (budget net) and 2.6e-5 (large net).
 
-Result on real solver states: **it loses to multigrid at equal GPU time.** At 128 cubed the net alone costs about
-1 ms; one multigrid V-cycle costs less and leaves less error. The learned nets we tried in round 2 (470 to 3 588
-multiply-adds per cell, with a residual input channel) at best match one V-cycle of accuracy at similar cost.
+Result on real solver states: **it loses to multigrid at equal GPU time.** At 128 cubed the net alone costs 1.03 ms
+(1.20 ms inside the projection stage); one multigrid V(2,2) cycle costs 0.65 ms for the whole stage and leaves less error
+(re-measured on the fused build, three interleaved passes; [`nf_solver/NEURAL_RESULTS.md`](nf_solver/NEURAL_RESULTS.md)). The best
+learned net of round 2 (3 588 multiply-adds per cell, with a residual input channel) matches one V-cycle of accuracy and takes about
+1.3 ms with its two sweeps, about twice the V-cycle's time; the 470 and 825 nets are less accurate.
 
 ![Projection accuracy vs cost at 128 cubed](docs/images/charts/projection_pareto_div_128.png)
 
 The net does win in one regime: synthetic cases with 1000:1 density contrast, where net plus one V-cycle beats two
-V-cycles at the same time. Real states in our scenes reach a density ratio of about 3, so they never get there. If your
+V-cycles at the same time (median residual 0.19 at 0.25 ms against 0.82 at 0.21 ms; three V-cycles reach 0.19 at 0.31 ms). Real states in our scenes reach a density ratio of about 3, so they never get there. If your
 content has extreme contrast, `ProjectionKind::Neural` is there to try. Full tables, failure modes and the
 training setup: [`nf_neural/RESULTS.md`](nf_neural/RESULTS.md), [`nf_solver/NEURAL_RESULTS.md`](nf_solver/NEURAL_RESULTS.md).
 
@@ -156,14 +161,18 @@ Simulate coarse, reconstruct finer for rendering. The network predicts a residua
 the coarse density (and velocity), then each coarse cell's children are rescaled so their mean equals the coarse
 value exactly (mass is conserved to rounding), clamped non-negative and zero inside solids.
 
-* On held-out nudged pairs the shipped 2x net is about 12 percent below cubic L1 error; the gain is concentrated in
+* On held-out nudged pairs the round-2 2x net (`p2_h16x2_m0`) is 12.5 percent below cubic L1 error pooled (the round-1 net,
+  `up2x.nfw`, gets 11.4 percent on the same pairs); the gain is concentrated in
   sharp wind-pillar scenes (-69 percent) and is 1-5 percent on smoke, hot plumes and vortex rings; it is worse on
   Rayleigh-Taylor (+1.9 percent).
 * Against an independent high-resolution run it restores more of the energy above the coarse grid's Nyquist (0.75 of
   the true amount versus 0.64 for cubic) but not the true spectral slope. It cannot recreate fine curls the coarse
   simulation never contained: the detail it adds is statistically plausible, not physically derived.
-* Cost on the GPU: 1.6 ms (64 to 128, shipped 2x), 0.74 ms (32 to 128, shipped 4x); a cheaper 2x net costs 0.57 ms.
-  Frame-to-frame change is about 4 percent higher than cubic.
+* Cost on the GPU (re-timed 2026-12-21, three interleaved rounds, medians, wall clock with 25-40 percent desktop load on the GPU):
+  round-2 2x 2.02 ms (64 to 128), round-2 4x 0.89 ms (32 to 128); the round-1 nets in the same rounds 1.85 ms and 0.91 ms; a cheaper
+  2x net (`r2_h8x2`) 0.71 ms, a cheaper 4x net (`r4_h8x2`) 0.46 ms. Frame-to-frame change is about 4 percent higher than cubic.
+* Nothing loads a learned upscaler by default: `ScaledFluid::new` uses `TrilinearUpsampler`, no learned type implements the
+  `Upsampler` hook yet, and the engine builds neither. `up2x.nfw` / `up4x.nfw` are copies of the round-1 nets.
 
 ![Upscaler error vs cost](docs/images/charts/upscaler_pareto.png)
 
@@ -305,13 +314,15 @@ plugs in here), `LiquidQuality` (particles per cell 4/8/16, FLIP ratio, substeps
 
 | preset | 64 cubed | 128 cubed | settings |
 |---|---|---|---|
-| Fastest | 0.38 ms | 2.02 ms | 1 V-cycle, active-tile culling, f16 reads, Euler tracing |
-| Fast | 0.28 ms | 1.59 ms | 1 V-cycle, Euler tracing |
-| Balanced | 0.29 ms | 2.18 ms (min 1.53) | 1 V-cycle |
-| Faithful (default) | 0.44 ms | 2.15 ms | 2 V-cycles |
-| Max | 0.91 ms | 3.40 ms | 3 V-cycles, W-cycle, RK3 tracing |
+| Fastest | 0.37 ms | 1.87 ms | 1 V-cycle, active-tile culling, f16 reads, Euler tracing |
+| Fast | 0.28 ms | 1.56 ms | 1 V-cycle, Euler tracing |
+| Balanced | 0.29 ms | 1.78 ms (runs 1.57-1.94) | 1 V-cycle |
+| Faithful (default) | 0.44 ms | 2.09 ms | 2 V-cycles |
+| Max | 0.89 ms | 2.99 ms | 3 V-cycles, W-cycle, RK3 tracing |
 
-(Plume, medians; the 128-cubed Balanced median carries spikes from other processes, its minimum is the better guide.)
+(Plume, re-measured on the fused build 2026-12-21 afternoon: `nf_final presets` three times, each 3 interleaved rounds, median of the
+three; GPU at 2-45 % from other processes before the runs. The first pass, before the fusions, had 0.38 / 0.28 / 0.29 / 0.44 /
+0.91 ms and 2.02 / 1.59 / 2.18 / 2.15 / 3.40 ms. The chart below is the third run.)
 
 ![Presets](docs/images/charts/quality_presets.png)
 
@@ -322,10 +333,12 @@ from removing projection cycles.
 
 ![Divergence by preset](docs/images/charts/quality_presets_div.png)
 
-Several options did **not** pay off on our scenes, and we say so: with default thresholds active-tile culling is 14-18
-percent *slower* on the dense plume (20 percent faster at 128 cubed with the speed test off and species threshold 1e-2,
-and 1.44x on a sparse plume in the unit benchmark), f16 reads range from 7 percent faster to 26 percent slower, lagged
-projection saves 2-10 percent, and the Fastest preset is not the fastest (Fast measured cheaper at both sizes).
+Several options did **not** pay off on our scenes, and we say so (re-measured after the fusions, same runs as the presets): with
+default thresholds active-tile culling is 14 percent *slower* on the dense plume at 128 cubed and 20 percent slower at 64 cubed (17
+percent faster at 128 cubed with the speed test off and species threshold 1e-2, and 1.44x on a sparse plume in the unit benchmark),
+f16 reads range from 0 to 18 percent slower, lagged projection saves about 2 percent at 128 cubed and nothing at 64 cubed, and the
+Fastest preset is not the fastest (Fast and Balanced measured cheaper at both sizes). The first pass had culling 14-18 percent slower,
+f16 from 7 percent faster to 26 percent slower and lagging 2-10 percent; those single runs were noisier.
 
 ![Opt-in options](docs/images/charts/quality_options.png)
 

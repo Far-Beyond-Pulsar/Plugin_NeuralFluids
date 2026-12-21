@@ -252,7 +252,7 @@ For scale: stages of `r2_h8x2` at 64 -> 128 were about prep 0.05 ms, convs 0.55 
 ## Weights
 
 `weights/*.nfw`: `NUP1` little-endian: magic, u32 r, u32 flags (velocity), u32 hidden count, hidden widths, then f32 `[cout][cin][27]` weights and `[cout]` bias per conv layer in order (the last conv has `r^3` outputs).
-`Model::save / load`. `up2x.nfw` / `up4x.nfw` are the density-only shipped nets; the velocity variant needs the coarse cell-centred velocity (`[3][n]`) at the coarse grid.
+`Model::save / load`. `up2x.nfw` / `up4x.nfw` are byte-identical copies of the round-1 density-only nets `r2_h16x2` / `r4_h16x2` (nothing loads them by default; see the round-2 "Nets" section); the velocity variant needs the coarse cell-centred velocity (`[3][n]`) at the coarse grid.
 
 ## Reproduce
 
@@ -319,8 +319,32 @@ loss L1 + 0.5 gradient L1), now on (real coarse frame + coarse velocity, nudged 
 | p4_h16x2_m0 (32->128) | 0.05212 | 0.04099 | -21.4 % |
 | p2_h16x2_m1 (64->128, velocity-only nudge) | 0.04281 | 0.03777 | -11.8 % |
 
-Cost is unchanged from round 1 for the same shapes (MAC/voxel in the Architecture section; velocity adds 3 input channels to the first layer only). The velocity-input GPU path is covered by the existing
-parity test (r2 + vel + solid, rel diff 1.07e-6; all 9 lib + 5 GPU tests pass again after this round). Not re-run: GPU parity with the *new weight files* themselves (same shape as tested), and no new GPU timing was taken.
+Velocity adds 3 input channels to the first layer only (MAC/voxel in the Architecture section). The velocity-input GPU path is covered by the existing
+parity test (r2 + vel + solid, rel diff 1.07e-6; all 9 lib + 5 GPU tests pass again after this round). Not re-run: GPU parity with the *new weight files* themselves (same shape as tested).
+
+GPU timing of the round-2 nets (re-timed 2026-12-21 afternoon, `examples/bench_gpu`, same method as the round-1 table: median of 9 x 40
+back-to-back submits then sync, wall clock, no timestamps). Three rounds, every net once per round in the order listed, median of the three
+round values (range in brackets). The desktop held the GPU at 25-40 % utilisation at idle clocks before the runs (nvidia-smi; no `ollama` model
+was loaded), so these are a little slow, as the round-1 table was:
+
+| net | round | coarse -> fine | back-to-back | single submit+sync |
+|---|---|---|---|---|
+| `up2x` = `r2_h16x2` (byte-identical copy) | 1 | 64^3 -> 128^3 | 1.85 ms (1.82-1.95) | 1.84 ms |
+| `p2_h16x2_m0` | 2 | 64^3 -> 128^3 | 2.02 ms (1.99-2.14) | 2.13 ms |
+| `p2_h16x2_m1` | 2 (velocity-only nudge) | 64^3 -> 128^3 | 2.01 ms (1.96-2.13) | 1.97 ms |
+| `r2_h8x2` | 1 (cheap 2x) | 64^3 -> 128^3 | 0.71 ms (0.70-0.74) | 0.71 ms |
+| `up4x` = `r4_h16x2` (byte-identical copy) | 1 | 32^3 -> 128^3 | 0.91 ms (0.85-0.97) | 0.88 ms |
+| `p4_h16x2_m0` | 2 | 32^3 -> 128^3 | 0.89 ms (0.89-0.90) | 0.93 ms |
+| `r4_h8x2` | 1 (cheap 4x) | 32^3 -> 128^3 | 0.46 ms (0.45-0.47) | 0.50 ms |
+
+The round-2 2x net costs about 9 % more than the round-1 2x net in the same rounds (its first layer reads 5 channels instead of 2); the round-2
+4x net costs the same as the round-1 4x net. The round-1 nets measured 1.56-1.88 / 0.77-0.91 ms in the morning table above; this afternoon's
+1.85 / 0.91 ms are at the top of those ranges.
+
+Which file is loaded: none by default. `nf_solver::ScaledFluid::new` installs `TrilinearUpsampler`; the `Upsampler` trait
+(`nf_solver/src/scaled.rs`) has no learned implementation anywhere (this crate's `Upscaler` does not implement it), and the engine plugin builds
+neither `ScaledFluid` nor this crate. `up2x.nfw` / `up4x.nfw` are copies of the round-1 nets. The -12.5 % pooled figure is `p2_h16x2_m0`
+(round 2); the round-1 net (`up2x.nfw`) gets -11.4 % on the same pairs.
 
 ## (1) Held-out nudged pairs (`out/nf_upres/eval2_*.md`, section A)
 
@@ -380,6 +404,6 @@ The velocity-only nudge (m1) trains to a smaller gain, because its fine density 
 - The fine run's detail under nudging was only looked at through its renders, not compared against an un-nudged run's statistics.
 - Distribution metrics are on 1-3 scenes per family at one final frame; slopes from 16-64 shell fits of a non-stationary field.
 - Net weights were trained once each (one seed); differences of 1-2 % between nets are within what a seed change may do (not measured).
-- No new GPU timing; no GPU parity run with the new weight files; the repository CPU-only data tests were re-run (14 tests pass).
+- GPU timing of the round-2 nets was taken afterwards (table in "Nets" above: 2.02 ms 2x, 0.89 ms 4x); no GPU parity run with the new weight files; the repository CPU-only data tests were re-run (14 tests pass).
 - Reproduce: `upres_gen_pairs out/upres_pairs all 10` (env `NUDGE_ALPHA=0.5`, feature `gen`), `upres_train_pairs --r 2 --mode 0 --hidden 16,16 --steps 6000 --out nf_upres/weights/p2_h16x2_m0.nfw`,
   `upres_eval_pairs nf_upres/weights/p2_h16x2_m0.nfw out/upres_pairs 0` (build with `--features gen`; all with `CARGO_TARGET_DIR=D:/cargo-target/nf-sim`).

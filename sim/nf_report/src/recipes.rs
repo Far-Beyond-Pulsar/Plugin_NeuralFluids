@@ -50,6 +50,7 @@ pub fn pretty(s: &str) -> String {
         "multigrid_2x_v22" => "Multigrid 2\u{d7}V(2,2)".into(),
         "multigrid_v22" => "Multigrid V(2,2)".into(),
         "multigrid_v11" => "Multigrid V(1,1)".into(),
+        "multigrid_w22" => "Multigrid W(2,2)".into(),
         "neural_2_rbgs" => "Neural + 2 RBGS".into(),
         "neural_mg" => "Neural + multigrid".into(),
         "neural_large" => "Large net + RBGS".into(),
