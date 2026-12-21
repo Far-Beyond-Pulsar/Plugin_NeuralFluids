@@ -1,4 +1,4 @@
-//! Neural fluids: bounded volumes of fog whose multiple scattering is predicted
+//! Neural fluids: bounded volumes of fluid (gas, smoke, liquid) whose multiple scattering is predicted
 //! by a small frozen network (`neural-volumetric-renderer`).
 //!
 //! - [`NeuralFluidsVolumeRow`]: the row the march reads (this crate owns its
@@ -152,7 +152,7 @@ pub struct NeuralFluidsObstacleRow {
     pub dims: [f32; 3],
     /// How far past the shape's bounds the push fades out, in metres.
     pub softness: f32,
-    /// How strongly the collider pushes the fog it moves through.
+    /// How strongly the collider pushes the fluid it moves through.
     pub strength: f32,
     /// Padding (zero).
     pub _pad: [u32; 2],

@@ -8,7 +8,7 @@
 
 // ── Neural fluids: resolve and march ────────────────────────────────────────────
 //
-// Bounded volumes of real fog (it dims what is behind it, `color * T + S`).
+// Bounded volumes of participating medium (it dims what is behind it, `color * T + S`).
 // The density is a shape in a 3D atlas; the sun's single scattering is
 // analytic (shadow maps and the volume's own transmittance toward the sun) and
 // its multiple scattering comes from the frozen network, which sees the same

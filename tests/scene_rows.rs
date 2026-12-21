@@ -1,5 +1,5 @@
 //! The neural fluids plugin's join over the engine's rows: a collider physics
-//! flags `fog_obstacle` becomes an obstacle row placed at its owner's
+//! flags as an obstacle becomes an obstacle row placed at its owner's
 //! transform (the frame-to-shape-local matrix, the shape and its push), while
 //! colliders that are not flagged, or are triggers, place nothing. Placement
 //! and gating are read back from the join's output. Needs a GPU adapter
@@ -123,7 +123,7 @@ fn local_of(row: &ObstacleRow, p: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Fog obstacles: a collider flagged `fog_obstacle` becomes an obstacle row
+/// Obstacles: a collider flagged as an obstacle becomes an obstacle row
 /// placed at its owner; one that is not flagged, or is a trigger, places
 /// nothing. The row follows its owner's moves and edits, and a simulated
 /// volume's row keeps its marker key through the join.

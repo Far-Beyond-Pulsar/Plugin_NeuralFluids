@@ -3,7 +3,7 @@
 
 // ── Neural fluids: temporal accumulation ────────────────────────────────────────
 //
-// The march is jittered, so its result is blended with last frame's. A fog has
+// The march is jittered, so its result is blended with last frame's. A fluid medium has
 // no surface: each pixel is reprojected (the frame's history contract) at the
 // distance its light came from on average. The history is clipped to the
 // current neighbourhood's range, so what changed is not ghosted.

@@ -1,6 +1,6 @@
 //! Neural fluids as a feature: one node at the frame's media slot, after the
-//! froxel fog's composite and before ray fog, present only while the setting
-//! is on.
+//! froxel volumetrics' composite and before the ray-lit medium, present only
+//! while the setting is on.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::history::{self, Need};
@@ -10,7 +10,7 @@ use crate::{NeuralFluidsPass, NeuralFluidsSettings, NEURAL_FLUIDS_HDR};
 
 pub struct NeuralFluidsFeature;
 
-/// Where in the media slot neural fluids sits (froxel fog 10, ray fog 20).
+/// Where in the media slot neural fluids sits (froxel volumetrics 10, ray-lit medium 20).
 pub const NEURAL_FLUIDS_ORDER: i32 = 15;
 
 impl Feature for NeuralFluidsFeature {
@@ -26,7 +26,7 @@ impl Feature for NeuralFluidsFeature {
         registrar.node(
             pass_node(
                 "neural_fluids",
-                "Fog: Neural Fluids",
+                "Fluids: Neural Fluids",
                 "Passes: Post",
                 "Fluid volumes whose multiple scattering comes from a small network.",
                 |build| {

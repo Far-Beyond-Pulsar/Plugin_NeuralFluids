@@ -21,10 +21,10 @@ pub enum DensitySource {
     VolumeFile,
     /// Simulated: a gas (smoke, steam, a heavy vapour) on the fluid solver's
     /// grid: buoyant when lighter than the air, pressure-projected, carried
-    /// around colliders flagged `fog_obstacle` (physics), fed by its emitter.
+    /// around colliders flagged as fluid obstacles (physics), fed by its emitter.
     Simulated,
     /// A liquid: the solver's FLIP particles under gravity, incompressible,
-    /// splashing against colliders flagged `fog_obstacle` (physics) and the
+    /// splashing against colliders flagged as fluid obstacles (physics) and the
     /// box's walls, drawn from their density.
     Liquid,
 }

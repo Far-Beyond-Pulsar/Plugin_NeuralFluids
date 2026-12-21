@@ -2,7 +2,7 @@
 # in its Pulsar.toml (`[plugins]`); disabled, its kind is absent.
 id = "pulsar.neural_fluids"
 name = "Neural Fluids"
-description = "General-purpose fluids: density volumes (fog, smoke, simulated media) whose multiple scattering comes from a small neural network: their component, rows and renderer feature"
+description = "General-purpose fluids: density volumes (smoke, simulated gases, FLIP liquids) whose multiple scattering comes from a small neural network: their component, rows and renderer feature"
 enabled_by_default = true
 provides = [
   { id = "pulsar.neural_fluids.rows", kind = "buffer", members = ["neural_fluids_volumes"] },

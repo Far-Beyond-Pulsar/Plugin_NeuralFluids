@@ -39,12 +39,12 @@ pub const DEBUG_VIEWS: [DebugViewDescriptor; 2] = [
     DebugViewDescriptor {
         name: "Neural Fluids: Scatter",
         debug_mode: DEBUG_VIEW_FIRST,
-        description: "The light the fog scatters and emits, on black",
+        description: "The light the fluid scatters and emits, on black",
     },
     DebugViewDescriptor {
         name: "Neural Fluids: Transmittance",
         debug_mode: DEBUG_VIEW_FIRST + 1,
-        description: "How much of the picture the fog lets through (white: all)",
+        description: "How much of the picture the fluid lets through (white: all)",
     },
 ];
 
@@ -654,14 +654,14 @@ impl NeuralFluidsPass {
         }
     }
 
-    /// The colour image the fog composites over, and what it aliases.
+    /// The colour image the fluid composites over, and what it aliases.
     pub fn with_color_input(mut self, input: &'static str, alias: Option<&'static str>) -> Self {
         self.input = input;
         self.alias = alias;
         self
     }
 
-    /// Whether the pass is passing its input through (nothing holds fog).
+    /// Whether the pass is passing its input through (nothing holds fluid).
     pub fn is_quiet(&self) -> bool {
         self.quiet
     }
