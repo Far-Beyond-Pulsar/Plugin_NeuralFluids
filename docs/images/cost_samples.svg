@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="390" viewBox="0 0 720 390" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="16" y="24" font-size="15" font-weight="600" fill="#191919">Worst-case density samples per ray, per volume</text>
+<text x="16" y="43" fill="#666666">Counted from the shader for the sun; lamps and shadow maps are extra. Not a timing</text>
+<text x="180.0" y="76.0" text-anchor="end" fill="#191919">32 steps, every step</text>
+<path fill="#0d4a8f" d="M190 62h106.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-106.0z"/>
+<text x="308.0" y="76.0" text-anchor="start" fill="#666666">416</text>
+<text x="180.0" y="102.0" text-anchor="end" fill="#191919">32 steps, every 2nd</text>
+<path fill="#257de0" d="M190 88h72.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-72.2z"/>
+<text x="274.2" y="102.0" text-anchor="start" fill="#666666">288</text>
+<text x="180.0" y="128.0" text-anchor="end" fill="#191919">32 steps, every 4th</text>
+<path fill="#86b9f0" d="M190 114h55.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-55.2z"/>
+<text x="257.2" y="128.0" text-anchor="start" fill="#666666">224</text>
+<text x="180.0" y="154.0" text-anchor="end" fill="#191919">64 steps, every step</text>
+<path fill="#0d4a8f" d="M190 140h216.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-216.0z"/>
+<text x="418.0" y="154.0" text-anchor="start" fill="#666666">832</text>
+<text x="180.0" y="180.0" text-anchor="end" fill="#191919">64 steps, every 2nd</text>
+<path fill="#257de0" d="M190 166h148.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-148.3z"/>
+<text x="350.3" y="180.0" text-anchor="start" fill="#666666">576</text>
+<text x="180.0" y="206.0" text-anchor="end" fill="#191919">64 steps, every 4th</text>
+<path fill="#86b9f0" d="M190 192h114.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-114.5z"/>
+<text x="316.5" y="206.0" text-anchor="start" fill="#666666">448</text>
+<text x="180.0" y="232.0" text-anchor="end" fill="#191919">96 steps, every step</text>
+<path fill="#0d4a8f" d="M190 218h326.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-326.0z"/>
+<text x="528.0" y="232.0" text-anchor="start" fill="#666666">1248</text>
+<text x="180.0" y="258.0" text-anchor="end" fill="#191919">96 steps, every 2nd</text>
+<path fill="#257de0" d="M190 244h224.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-224.5z"/>
+<text x="426.5" y="258.0" text-anchor="start" fill="#666666">864</text>
+<text x="180.0" y="284.0" text-anchor="end" fill="#191919">96 steps, every 4th</text>
+<path fill="#86b9f0" d="M190 270h173.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-173.7z"/>
+<text x="375.7" y="284.0" text-anchor="start" fill="#666666">672</text>
+<text x="180.0" y="310.0" text-anchor="end" fill="#191919">128 steps, every step</text>
+<path fill="#0d4a8f" d="M190 296h436.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-436.0z"/>
+<text x="638.0" y="310.0" text-anchor="start" fill="#666666">1664</text>
+<text x="180.0" y="336.0" text-anchor="end" fill="#191919">128 steps, every 2nd</text>
+<path fill="#257de0" d="M190 322h300.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-300.6z"/>
+<text x="502.6" y="336.0" text-anchor="start" fill="#666666">1152</text>
+<text x="180.0" y="362.0" text-anchor="end" fill="#191919">128 steps, every 4th</text>
+<path fill="#86b9f0" d="M190 348h232.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-232.9z"/>
+<text x="434.9" y="362.0" text-anchor="start" fill="#666666">896</text>
+<line x1="190.0" y1="56.0" x2="190.0" y2="378.0" stroke="#999999" stroke-width="1"/>
+</svg>

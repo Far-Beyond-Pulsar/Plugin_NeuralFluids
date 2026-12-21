@@ -1,0 +1,33 @@
+[package]
+name = "helio-pass-neural-fluids"
+version = "0.1.0"
+edition = "2021"
+description = "Helio render feature: bounded fluid volumes (density media, simulated fluids) whose multiple scattering comes from a small frozen network"
+license = "MPL-2.0"
+
+[features]
+default = ["gpu"]
+gpu = []
+
+[dependencies]
+helio-light-api = { workspace = true }
+helio-neural-fog-api = { workspace = true }
+helio-scene-join = { workspace = true }
+helio-frame-api = { workspace = true }
+helio-feature-api = { workspace = true }
+helio-settings = { workspace = true }
+helio-core = { workspace = true }
+helio-tasks = { workspace = true }
+pulsar_reflection = { workspace = true }
+pulsar_scenedb = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"] }
+glam = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
+png = { workspace = true }
+pollster = "=0.4.0"
+# The README's simulation GIFs (`examples/sim_gifs.rs`) encode through it.
+image = { workspace = true }

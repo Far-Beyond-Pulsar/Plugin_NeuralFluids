@@ -1,0 +1,39 @@
+# The neural fluids plugin's rows of the SceneDB closure ledger
+# (crates/core/scene_inventory/ledger.toml describes the columns).
+
+[[class]]
+name = "FluidVolumeComponent"
+category = "Rendering"
+world_registered = true
+own_gpu_columns = true
+owner = "neural_fluids_component::component"
+disposition = "render. Its derived source row is written on every insert, write, removal and replay; the plugin's row join places it into neural_fluids_volumes, which the neural fluids pass reads. A `Simulated` density source carries the simulation's marker key: its density is a grid that advects with the wind and turbulence and is displaced around colliders flagged `fog_obstacle` (physics). A `Liquid` source carries the liquid solver's marker: its density is particles splatted into the same grid"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/component/src/lib.rs"
+status = "verified"
+
+[[schema]]
+type = "NeuralFluidsObstacleRow"
+path = "helio_pass_neural_fluids::NeuralFluidsObstacleRow"
+buffers = ["neural_fluids_obstacles"]
+clears_on_remove = false
+releases_var_len = false
+registered = true
+writer = "the plugin's row join, from the obstacle source rows physics derives under `neural_fog_obstacle_sources` (helio_neural_fog_api), placed at each collider's owner"
+owner = "helio_pass_neural_fluids::scene_rows"
+disposition = "keep: the simulation's hard walls; a voxel inside any placed row's shape holds no density"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs (colliders_flagged_fog_obstacle_become_placed_obstacles)"
+status = "verified"
+
+# ── GPU buffer keys ─────────────────────────────────────────────
+
+[[buffer]]
+key = "neural_fluids_obstacles"
+producers = ["NeuralFluidsObstacleRow"]
+consumers = []
+owner = "helio_pass_neural_fluids::scene_rows"
+disposition = "keep: the join's placed obstacle rows, read by the simulation; empty without physics"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs (colliders_flagged_fog_obstacle_become_placed_obstacles)"
+status = "verified"

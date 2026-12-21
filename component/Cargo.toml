@@ -1,0 +1,42 @@
+[package]
+name = "neural_fluids_component"
+version = "0.1.0"
+edition = "2024"
+description = "Neural Fluids (pulsar.neural_fluids): the fluid volume component, its rows and the plugin's Helio feature set"
+
+# The plugin's root crate (`neural_fluids_plugin`) submits what this crate
+# defines: the component class, the scene rows and the render feature.
+[lib]
+name = "neural_fluids_component"
+
+[features]
+# `#[derive(SceneStore)]` checks the deriving crate's own `gpu` feature.
+default = ["gpu"]
+gpu = []
+
+[dependencies]
+engine_class_derive = { workspace = true }
+engine_state = { workspace = true }
+engine_fs = { workspace = true }
+pulsar_reflection = { workspace = true }
+pulsar_scenedb = { workspace = true }
+pulsar_scenedb_derive = { workspace = true }
+pulsar_world_registry = { workspace = true }
+pulsar_scene_model = { workspace = true }
+helio_component = { workspace = true }
+# The engine-class derive logs through it.
+tracing = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"] }
+wgpu = { workspace = true }
+helio-feature-api = { workspace = true }
+helio-scene-join = { workspace = true }
+helio-pass-neural-fluids = { workspace = true }
+# Neural fog's api, read across plugins: the obstacle source rows physics
+# derives for colliders flagged `fog_obstacle`. Fluids places them into its own
+# obstacle rows; a dedicated `fluid_obstacle` flag is future work.
+helio-neural-fog-api = { workspace = true }
+
+[lints]
+workspace = true

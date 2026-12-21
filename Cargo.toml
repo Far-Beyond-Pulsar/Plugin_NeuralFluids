@@ -1,0 +1,47 @@
+[package]
+name = "neural_fluids_plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Neural Fluids (`pulsar.neural_fluids`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`)"
+
+[features]
+# The plugin as a library of its own, loaded by the editor from plugins/editor:
+# cargo build -p <this package> --release --features dll
+dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
+# The editor's registrations (the environment mixer's entry). A game links the
+# root without it, so it takes no editor dependency.
+editor = ["dep:neural_fluids_editor", "dep:ui_level_editor"]
+
+[dependencies]
+plugin_editor_api = { workspace = true, optional = true }
+pulsar_plugins = { workspace = true }
+neural_fluids_component = { workspace = true }
+helio-pass-neural-fluids = { workspace = true }
+helio = { workspace = true }
+pulsar_settings = { workspace = true }
+neural_fluids_editor = { workspace = true, optional = true }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+pulsar_world_registry = { workspace = true }
+ui_level_editor = { workspace = true, optional = true }
+
+[dev-dependencies]
+pulsar_scenedb = { workspace = true }
+pulsar_world_registry = { workspace = true }
+# The row join suite (`tests/scene_rows.rs`): the engine's join harness and
+# physics, whose colliders' obstacle rows the join places.
+helio-core = { workspace = true }
+helio-scene-join = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+pollster = "=0.4.0"
+glam = { workspace = true }
+physics_plugin = { workspace = true }
+helio-neural-fog-api = { workspace = true }
+
+[lints]
+workspace = true
+
+# Also the plugin as a library of its own (feature `dll`, loaded by the editor).
+[lib]
+crate-type = ["cdylib", "rlib"]

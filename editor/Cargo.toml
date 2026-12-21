@@ -1,0 +1,15 @@
+[package]
+name = "neural_fluids_editor"
+version = "0.1.0"
+edition = "2024"
+description = "Neural Fluids (pulsar.neural_fluids): the editor crate, the environment mixer's entry"
+
+[lib]
+name = "neural_fluids_editor"
+
+[dependencies]
+neural_fluids_component = { workspace = true }
+ui_level_editor = { workspace = true }
+
+[lints]
+workspace = true
