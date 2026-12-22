@@ -20,6 +20,7 @@
 //! (`nf_core::AsyncWord`): the estimate is one or more steps old, so it adds the largest velocity the body force
 //! can add in one step (`|g| max(1, rho_ambient / rho_min - 1) dt`) before choosing the count. `substeps =
 //! Some(n)` uses no reduction at all.
+use crate::colliders::*;
 use crate::domain::*;
 use crate::kernels::*;
 use crate::mac::*;
@@ -70,6 +71,8 @@ pub struct FluidConfig {
     /// rescale each species after every advection sub-step so its total is unchanged (only used when every
     /// domain side is closed: semi-Lagrangian and MacCormack advection are not conservative)
     pub conserve_mass: bool,
+    /// colliders the system's table holds (rounded up to a multiple of 32; more are dropped, in order)
+    pub max_colliders: u32,
     /// opt-in performance / quality settings (default = the physically faithful solver, see `quality.rs`)
     pub quality: QualitySettings,
 }
@@ -96,6 +99,7 @@ impl FluidConfig {
             max_substeps: 8,
             max_velocity: 0.0,
             conserve_mass: true,
+            max_colliders: DEFAULT_MAX_COLLIDERS,
             quality: QualitySettings::default(),
         }
     }
@@ -112,8 +116,7 @@ impl FluidConfig {
     }
 }
 
-/// Colliders and emitters a system holds (the size of their GPU tables).
-pub const MAX_COLL: usize = 16;
+/// Emitters a system holds (the size of their GPU table).
 pub const MAX_EMIT: usize = 16;
 
 pub struct FluidSystem {
@@ -137,7 +140,8 @@ pub struct FluidSystem {
     /// per cell `sum_k c_k extinction_k` for the renderer
     pub ext: Buffer,
     om: Buffer,
-    colls: Buffer,
+    /// the colliders and their tile mask
+    colliders: ColliderTable,
     emits: Buffer,
     sp: Buffer,
     fpartial: Buffer,
@@ -235,7 +239,7 @@ impl FluidSystem {
     }
     pub fn with_pipes(gpu: &Arc<Gpu>, pipes: &Arc<Pipes>, cfg: FluidConfig) -> FluidSystem {
         assert!(cfg.species.len() <= 4, "at most 4 species");
-        assert!(cfg.colliders.len() <= MAX_COLL && cfg.emitters.len() <= MAX_EMIT);
+        assert!(cfg.emitters.len() <= MAX_EMIT);
         let dims = cfg.dims;
         let mut g = MacBuffers::new(gpu, dims);
         g.singular = !cfg.boundaries.any_open();
@@ -261,7 +265,7 @@ impl FluidSystem {
             nu: s("nu", n),
             ext: s("ext", n),
             om: s("om", 4 * n),
-            colls: s("colliders", (MAX_COLL * 16) as u64),
+            colliders: ColliderTable::new(gpu, pipes, dims, cfg.dx, cfg.max_colliders),
             emits: s("emitters", (MAX_EMIT * 16) as u64),
             sp: s("species params", 16),
             fpartial: s("species partials", 4 * (n / 256 + 64)),
@@ -281,8 +285,10 @@ impl FluidSystem {
             advect_part: 0,
         };
         sys.upload_species_params();
-        sys.upload_dynamic();
+        sys.upload_emitters();
         let mut sys = sys;
+        let colliders = sys.cfg.colliders.clone();
+        sys.colliders.upload(&colliders);
         sys.apply_quality();
         sys
     }
@@ -298,35 +304,39 @@ impl FluidSystem {
         self.gpu.queue.write_buffer(&self.sp, 0, bytemuck::cast_slice(&sp));
     }
 
-    fn upload_dynamic(&self) {
-        let mut cb = [[[0.0f32; 4]; 4]; MAX_COLL];
-        for (i, c) in self.cfg.colliders.iter().enumerate() {
-            cb[i] = c.pack();
-        }
+    fn upload_emitters(&self) {
         let mut eb = [[[0.0f32; 4]; 4]; MAX_EMIT];
         for (i, e) in self.cfg.emitters.iter().enumerate() {
             eb[i] = e.pack();
         }
-        self.gpu.queue.write_buffer(&self.colls, 0, bytemuck::cast_slice(&cb));
         self.gpu.queue.write_buffer(&self.emits, 0, bytemuck::cast_slice(&eb));
     }
 
     // ---------------------------------------------------------------- scene changes
 
-    /// Replace the colliders (at most [`MAX_COLL`]; more are dropped). Applies from the next recorded step: the
-    /// colliders are rasterised every step. Kinematic colliders move by `velocity * dt` each step; with several
-    /// steps in one submission the table holds the pose of the last one recorded, so a host that moves its
-    /// colliders itself passes them as fixed shapes with their `velocity` (the free-slip wall velocity).
+    /// Replace the colliders (at most `cfg.max_colliders`; more are dropped, in order). Applies from the next
+    /// recorded step: the colliders are rasterised every step. Kinematic colliders move by `velocity * dt` each
+    /// step, on the GPU, so each step of a submission sees its own pose. A host that writes the colliders on the
+    /// GPU uses [`FluidSystem::colliders`] instead.
     pub fn set_colliders(&mut self, colliders: &[Collider]) {
         self.cfg.colliders.clear();
-        self.cfg.colliders.extend_from_slice(&colliders[..colliders.len().min(MAX_COLL)]);
-        self.upload_dynamic();
+        self.cfg.colliders.extend_from_slice(&colliders[..colliders.len().min(self.colliders.capacity() as usize)]);
+        self.colliders.upload(&self.cfg.colliders);
+    }
+    /// The collider table: a host that writes the records on the GPU (the frame's colliders, mapped into this
+    /// grid) records into [`ColliderTable::buffer`] and calls [`ColliderTable::written_on_gpu`].
+    pub fn colliders(&mut self) -> &mut ColliderTable {
+        &mut self.colliders
+    }
+    /// The collider table (read access: its buffer, capacity).
+    pub fn collider_table(&self) -> &ColliderTable {
+        &self.colliders
     }
     /// Replace the emitters (at most [`MAX_EMIT`]).
     pub fn set_emitters(&mut self, emitters: &[Emitter]) {
         self.cfg.emitters.clear();
         self.cfg.emitters.extend_from_slice(&emitters[..emitters.len().min(MAX_EMIT)]);
-        self.upload_dynamic();
+        self.upload_emitters();
     }
     /// Change the gravity (metres per second squared, in the grid's axes).
     pub fn set_gravity(&mut self, g: [f32; 3]) {
@@ -402,6 +412,9 @@ impl FluidSystem {
 
     /// Build the active tile list of this step (no-op without culling).
     fn stage_tiles<E: Encoder + ?Sized>(&mut self, enc: &mut E) {
+        // the colliders first: kinematic motion, then the tile mask, when either changed
+        let margin = self.cfg.quality.cull.as_ref().map_or(0.0, |c| c.margin).max(self.cfg.dx);
+        self.colliders.encode_prepare(enc, margin);
         let Some(cull) = self.cull.as_mut() else { return };
         let Some(cs) = self.cfg.quality.cull.clone() else { return };
         {
@@ -411,9 +424,9 @@ impl FluidSystem {
             let cur = cull.flip;
             let mut rec = Rec::new(&mut self.ctx, enc);
             let mut p = pd(dims);
-            p.a = [c.colliders.len() as u32, c.emitters.len() as u32, 0, 0];
+            p.a = [0, c.emitters.len() as u32, 0, 0];
             p.f = [cs.species_eps, cs.speed_eps, cs.margin, c.dx];
-            rec.dispatch("tile_mark", &[&self.c, &g.u, &g.v, &g.w, &self.colls, &self.emits, &cull.raw[cur]], p, cull.td);
+            rec.dispatch("tile_mark", &[&self.c, &g.u, &g.v, &g.w, self.colliders.mask_buffer(), &self.emits, &cull.raw[cur], self.colliders.buffer()], p, cull.td);
             rec.fill(&cull.count, 1, 0.0);
             let mut p = Params { d: [cull.td[0], cull.td[1], cull.td[2], cull.nt], ..Default::default() };
             p.a[0] = cs.dilation_tiles;
@@ -588,18 +601,19 @@ impl FluidSystem {
         let mut rec = Rec::new(&mut self.ctx, enc);
         let g = &self.g;
         let mut p = pd(dims);
-        p.a = [c.colliders.len() as u32, c.emitters.len() as u32, 0, 0];
+        let colls = self.colliders.buffer();
+        p.a = [0, c.emitters.len() as u32, 0, 0];
         p.f = [c.ambient_density, dt, c.ambient_viscosity, c.dx];
-        Self::disp(&mut rec, "cell_update", 0, &[&self.c, &g.label, &g.solid, &self.rho, &self.nu, &self.ext, &self.colls, &self.emits, &self.sp], p, groups3(dims), cull);
+        Self::disp(&mut rec, "cell_update", 0, &[&self.c, &g.label, &g.solid, &self.rho, &self.nu, &self.ext, colls, &self.emits, &self.sp, self.colliders.mask_buffer()], p, groups3(dims), cull);
         let mut p = pd(dims);
-        p.a = [c.boundaries.mask(), c.colliders.len() as u32, c.emitters.len() as u32, 0];
+        p.a = [c.boundaries.mask(), 0, c.emitters.len() as u32, 0];
         p.f = [c.ambient_density, dt, 0.0, c.dx];
         p.g = [c.gravity[0], c.gravity[1], c.gravity[2], 0.0];
         Self::disp(
             &mut rec,
             "faces",
             0,
-            &[&g.label, &g.solid, &self.rho, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz, &self.colls, &self.emits],
+            &[&g.label, &g.solid, &self.rho, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz, colls, &self.emits],
             p,
             groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]),
             cull,
@@ -697,18 +711,16 @@ impl FluidSystem {
         self.substeps_for(dt, self.last_umax + margin)
     }
 
+    /// Kinematic colliders move by `velocity * dt`: in `cfg` (where a scene reads them) and on the GPU before the
+    /// step's first kernel.
     fn advance_colliders(&mut self, dt: f32) {
-        let mut any = false;
         for c in &mut self.cfg.colliders {
             if c.kinematic {
                 let v = c.velocity;
                 c.translate([v[0] * dt, v[1] * dt, v[2] * dt]);
-                any = true;
             }
         }
-        if any {
-            self.upload_dynamic();
-        }
+        self.colliders.advance(dt);
     }
 
     /// Every stage of one step into `enc`, `mark` between the stages.
@@ -755,6 +767,13 @@ impl FluidSystem {
     /// [`FluidSystem::encode_step`].
     pub fn begin_submit(&mut self) {
         self.ctx.reset();
+        self.colliders.begin_submit();
+        // CPU colliders: what `cfg` holds now (a scene may have changed them); uploaded only when different
+        if self.colliders.from_cpu() {
+            let colliders = std::mem::take(&mut self.cfg.colliders);
+            self.colliders.upload(&colliders);
+            self.cfg.colliders = colliders;
+        }
         self.proj.begin_submit();
         if let Some(r) = self.cfl_read.as_mut() {
             r.after_submit();
@@ -900,6 +919,7 @@ impl FluidSystem {
     /// One stage as its own submission (the per-stage timing and capture functions).
     fn submit_stage(&mut self, f: impl FnOnce(&mut FluidSystem, &mut wgpu::CommandEncoder)) {
         self.ctx.reset();
+        self.colliders.begin_submit();
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         f(self, &mut enc);
         self.ctx.flush();
@@ -945,6 +965,7 @@ impl FluidSystem {
             ($body:expr) => {{
                 timer.reset();
                 self.ctx.reset();
+                self.colliders.begin_submit();
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
                 timer.mark(&mut enc);
                 #[allow(clippy::redundant_closure_call)]

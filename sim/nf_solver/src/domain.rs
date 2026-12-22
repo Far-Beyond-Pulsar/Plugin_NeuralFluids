@@ -7,21 +7,25 @@ pub enum Shape {
     Capsule { a: [f32; 3], b: [f32; 3], radius: f32 },
 }
 
-/// Analytic SDF collider, rasterised each step; the normal velocity of a face it touches is `velocity` (free slip).
+/// Analytic SDF collider, rasterised each step (in the grid's metres, origin at the domain's low corner); the
+/// normal velocity of a face it touches is the collider's velocity there (free slip): `velocity` (its centre's)
+/// plus `angular_velocity × (face − centre)`.
 #[derive(Clone, Copy, Debug)]
 pub struct Collider {
     pub shape: Shape,
     pub velocity: [f32; 3],
+    /// rad/s about the shape's centre (a capsule's: the middle of its segment)
+    pub angular_velocity: [f32; 3],
     /// move the shape by `velocity * dt` every step
     pub kinematic: bool,
 }
 
 impl Collider {
     pub fn fixed(shape: Shape) -> Self {
-        Collider { shape, velocity: [0.0; 3], kinematic: false }
+        Collider { shape, velocity: [0.0; 3], angular_velocity: [0.0; 3], kinematic: false }
     }
     pub fn moving(shape: Shape, velocity: [f32; 3]) -> Self {
-        Collider { shape, velocity, kinematic: true }
+        Collider { shape, velocity, angular_velocity: [0.0; 3], kinematic: true }
     }
     pub fn translate(&mut self, d: [f32; 3]) {
         match &mut self.shape {
@@ -32,15 +36,50 @@ impl Collider {
             }),
         }
     }
-    pub(crate) fn pack(&self) -> [[f32; 4]; 4] {
-        let v = self.velocity;
-        match self.shape {
-            Shape::Sphere { center: c, radius } => [[0.0, radius, 0.0, 0.0], [c[0], c[1], c[2], 0.0], [0.0; 4], [v[0], v[1], v[2], 0.0]],
-            Shape::Box { center: c, half: h } => [[1.0, 0.0, 0.0, 0.0], [c[0], c[1], c[2], 0.0], [h[0], h[1], h[2], 0.0], [v[0], v[1], v[2], 0.0]],
-            Shape::Capsule { a, b, radius } => {
-                [[2.0, radius, 0.0, 0.0], [a[0], a[1], a[2], 0.0], [b[0], b[1], b[2], 0.0], [v[0], v[1], v[2], 0.0]]
-            }
+    /// The record the kernels read (`shaders/colliders.wgsl`).
+    pub fn record(&self) -> ColliderRecord {
+        let v4 = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+        let kinematic = if self.kinematic { 1.0 } else { 0.0 };
+        let (kind, radius, b, c) = match self.shape {
+            Shape::Sphere { center, radius } => (0.0, radius, center, [0.0; 3]),
+            Shape::Box { center, half } => (1.0, 0.0, center, half),
+            Shape::Capsule { a, b, radius } => (2.0, radius, a, b),
+        };
+        ColliderRecord {
+            a: [kind, radius, kinematic, 0.0],
+            b: v4(b),
+            c: v4(c),
+            linear: v4(self.velocity),
+            angular: v4(self.angular_velocity),
+            axes: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
         }
+    }
+}
+
+/// One collider as the kernels read it (`shaders/colliders.wgsl`, 8 vec4 = 128 bytes), in the grid's metres and
+/// axes. A table's record 0 is its header ([`ColliderRecord::header`]). Written by [`Collider::record`] on the
+/// CPU, or by a host on the GPU (into [`crate::ColliderTable::buffer`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ColliderRecord {
+    /// kind (0 sphere, 1 box, 2 capsule), radius, 1 when kinematic, 0
+    pub a: [f32; 4],
+    /// sphere or box centre, or capsule end A
+    pub b: [f32; 4],
+    /// box half extents along its own axes, or capsule end B
+    pub c: [f32; 4],
+    /// velocity of the shape's centre, m/s
+    pub linear: [f32; 4],
+    /// angular velocity, rad/s
+    pub angular: [f32; 4],
+    /// the box's own axes (unit, the grid's axes); identity for the other kinds
+    pub axes: [[f32; 4]; 3],
+}
+
+impl ColliderRecord {
+    /// Record 0 of a table: the collider count and the mask words per tile it needs (`coll_header`).
+    pub fn header(count: u32) -> ColliderRecord {
+        ColliderRecord { a: [count as f32, count.div_ceil(32) as f32, 0.0, 0.0], ..Default::default() }
     }
 }
 

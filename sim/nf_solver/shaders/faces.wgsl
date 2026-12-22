@@ -7,10 +7,10 @@
 @group(0) @binding(7) var<storage, read_write> bx: array<f32>;
 @group(0) @binding(8) var<storage, read_write> by: array<f32>;
 @group(0) @binding(9) var<storage, read_write> bz: array<f32>;
-@group(0) @binding(10) var<storage, read_write> colls: array<Coll>;
+@group(0) @binding(10) var<storage, read> colls: array<Coll>;
 @group(0) @binding(11) var<storage, read_write> emits: array<Emit>;
 // SCENE_COMMON
-// p.a = (open mask: bit 2a lo side of axis a open, bit 2a+1 hi side; ncoll, nemit); p.f = (rho_bg, dt, 0, dx); p.g = gravity
+// p.a = (open mask: bit 2a lo side of axis a open, bit 2a+1 hi side; _, nemit); p.f = (rho_bg, dt, 0, dx); p.g = gravity
 fn getu(a: u32, i: u32) -> f32 { if (a == 0u) { return uu[i]; } if (a == 1u) { return vv[i]; } return ww[i]; }
 fn setu(a: u32, i: u32, v: f32) { if (a == 0u) { uu[i] = v; } else if (a == 1u) { vv[i] = v; } else { ww[i] = v; } }
 fn setb(a: u32, i: u32, v: f32) { if (a == 0u) { bx[i] = v; } else if (a == 1u) { by[i] = v; } else { bz[i] = v; } }
@@ -24,6 +24,8 @@ fn face(a: u32, g: vec3<u32>, n: vec3<u32>) {
   var lo = g; if (hasl) { lo[a] = g[a] - 1u; }
   let il = lo.x + n.x * (lo.y + n.y * lo.z);
   let ih = g.x + n.x * (g.y + n.y * g.z);
+  var fp = (vec3<f32>(g) + vec3<f32>(0.5)) * dx;
+  fp[a] -= 0.5 * dx;
   var b = 0.0;
   var wall = false;
   var wallv = 0.0;
@@ -32,7 +34,8 @@ fn face(a: u32, g: vec3<u32>, n: vec3<u32>) {
     if (ll == 2u || lh == 2u) {
       wall = true;
       var s = sid[il]; if (ll != 2u) { s = sid[ih]; }
-      wallv = colls[s - 1u].d[a];
+      // the normal component of the solid's velocity at the face (its spin included)
+      wallv = coll_velocity(colls[s], fp)[a];
     } else if (ll == 0u && lh == 0u) { wall = true; }
     else if (ll == 0u) { b = rho_bg / rho[ih]; }
     else if (lh == 0u) { b = rho_bg / rho[il]; }
@@ -41,15 +44,13 @@ fn face(a: u32, g: vec3<u32>, n: vec3<u32>) {
     var ic = ih; if (hasl) { ic = il; }
     let bit = 2u * a + select(0u, 1u, hasl);
     let open = ((p.a.x >> bit) & 1u) != 0u;
-    if (lab[ic] == 2u) { wall = true; wallv = colls[sid[ic] - 1u].d[a]; }
+    if (lab[ic] == 2u) { wall = true; wallv = coll_velocity(colls[sid[ic]], fp)[a]; }
     else if (open && lab[ic] == 1u) { b = rho_bg / rho[ic]; }
     else { wall = true; }
   }
   setb(a, idx, b);
   if (wall) { setu(a, idx, wallv); return; }
   var v = getu(a, idx) + dt * p.g[a] * (1.0 - b);
-  var fp = (vec3<f32>(g) + vec3<f32>(0.5)) * dx;
-  fp[a] -= 0.5 * dx;
   for (var e = 0u; e < p.a.z; e++) {
     let em = emits[e];
     if (em.c.w > 0.5) {

@@ -43,10 +43,13 @@ pub const LIQUID_SHAPE_KEY: u32 = 0xffff_fffd;
 // The shader's bounds (`shaders/neural_fluids_march.wgsl` declares the same; a
 // test reads them from the source).
 pub const MAX_VOLUMES: u32 = 64;
-/// Obstacle rows the join places (placed colliders beyond these are not
-/// walls to the simulations; each solver takes at most 16 of them, those that
-/// reach its box).
-pub const MAX_OBSTACLES: u32 = 64;
+/// Placed colliders the plugin's collision table holds, scene-wide (rows
+/// beyond these, in source order, are not walls to the simulations). Each
+/// simulated volume gathers, on the GPU, the ones that reach its grid, up to
+/// [`sim::SIM_COLLIDERS`]. A table row is 128 bytes (128 KB at 1024); the
+/// join's cost follows the source rows, not this capacity; each volume's
+/// gather walks all of them (four passes of its workgroup at 1024).
+pub const MAX_OBSTACLES: u32 = 1024;
 /// Simulation bands: simulated volumes beyond these hold no medium. A volume's
 /// band is its row's index.
 pub const MAX_SIM_VOLUMES: u32 = 8;
@@ -133,36 +136,13 @@ unsafe impl pulsar_scenedb::Pod for NeuralFluidsVolumeRow {}
 pub const NEURAL_FLUIDS_VOLUME_ROWS: helio_core::BufferContract<NeuralFluidsVolumeRow> =
     helio_core::BufferContract::new(NEURAL_FLUIDS_VOLUMES);
 
-/// One placed obstacle (20 words): the frame-to-shape-local transform, then
-/// what the shape is and how its push fades. The row join writes it from a
-/// collider's source row ([`helio_neural_fog_api`]) at its owner's transform;
-/// `shaders/rows_neural_fluids_obstacle.wgsl` and the simulation read this layout.
-/// Every field is a scalar or a `vec4`: the shader's struct must land on the
-/// same offsets (a `vec3` would align to 16 here and not in WGSL).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct NeuralFluidsObstacleRow {
-    /// Three rows of a 3x4 affine matrix taking a point of the frame into
-    /// the shape's local space (its origin at the shape's centre).
-    pub inv: [[f32; 4]; 3],
-    /// The [`helio_neural_fog_api::shape`] kind.
-    pub kind: u32,
-    /// A box's half extents (`xyz`); otherwise radius, full length along the
-    /// axis and the axis (0 X, 1 Y, 2 Z).
-    pub dims: [f32; 3],
-    /// How far past the shape's bounds the push fades out, in metres.
-    pub softness: f32,
-    /// How strongly the collider pushes the fluid it moves through.
-    pub strength: f32,
-    /// Padding (zero).
-    pub _pad: [u32; 2],
-}
-
-// SAFETY: `#[repr(C)]` bytemuck `Pod` row with no padding holes beyond `_pad`.
-unsafe impl pulsar_scenedb::Pod for NeuralFluidsObstacleRow {}
-
-/// The buffer the simulation reads [`NeuralFluidsObstacleRow`]s from.
-pub const NEURAL_FLUIDS_OBSTACLE_ROWS: helio_core::BufferContract<NeuralFluidsObstacleRow> =
+/// The colliders the solvers treat as walls: the frame's collision sources
+/// flagged for fluids (`helio_frame_api::collision`), placed by the plugin's
+/// join into the first [`MAX_OBSTACLES`] rows and gathered on the GPU into
+/// each simulated volume's solver ([`sim`]).
+pub const NEURAL_FLUIDS_OBSTACLE_ROWS: helio_core::BufferContract<
+    helio_frame_api::collision::PlacedCollider,
+> =
     helio_core::BufferContract::new(NEURAL_FLUIDS_OBSTACLES);
 
 #[cfg(test)]

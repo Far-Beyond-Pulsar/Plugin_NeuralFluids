@@ -2,14 +2,16 @@
 @group(0) @binding(2) var<storage, read> uu: array<f32>;
 @group(0) @binding(3) var<storage, read> vv: array<f32>;
 @group(0) @binding(4) var<storage, read> ww: array<f32>;
-@group(0) @binding(5) var<storage, read_write> colls: array<Coll>;
+@group(0) @binding(5) var<storage, read> cmask: array<u32>;
 @group(0) @binding(6) var<storage, read_write> emits: array<Emit>;
 @group(0) @binding(7) var<storage, read_write> raw: array<u32>;
+@group(0) @binding(8) var<storage, read> colls: array<Coll>;
 // SCENE_COMMON
-// One workgroup per 8x8x8 tile. p.d.xyz = cell dims, p.a.x ncoll, p.a.y nemit,
+// One workgroup per 8x8x8 tile. p.d.xyz = cell dims, p.a.y nemit,
 // p.f = (species eps, speed eps, collider/emitter margin in metres, dx).
-// A tile is marked when any cell holds species above eps, any face speed is above eps, or a collider / emitter
-// (sdf) comes within the tile's bounding sphere + margin.
+// A tile is marked when any cell holds species above eps, any face speed is above eps, a collider reaches it
+// (its bit in the collider tile mask, built with the margin) or an emitter (sdf) comes within the tile's bounding
+// sphere + margin.
 var<workgroup> flag: atomic<u32>;
 @compute @workgroup_size(8, 8, 4)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
@@ -36,7 +38,9 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     var a = atomicLoad(&flag) != 0u;
     let ctr = (vec3<f32>(wid) * 8.0 + vec3<f32>(4.0)) * p.f.w;
     let rad = 6.93 * p.f.w + p.f.z;   // half diagonal of an 8 cell cube (6.93 cells) + margin
-    for (var k = 0u; k < p.a.x; k++) { if (sdf_coll(colls[k], ctr) < rad) { a = true; } }
+    let words = coll_words();
+    let tile = wid.x + nw.x * (wid.y + nw.y * wid.z);
+    for (var w = 0u; w < words; w++) { if (cmask[tile * words + w] != 0u) { a = true; } }
     for (var e = 0u; e < p.a.y; e++) { if (sdf_emit(emits[e], ctr) < rad) { a = true; } }
     raw[wid.x + nw.x * (wid.y + nw.y * wid.z)] = select(0u, 1u, a);
   }

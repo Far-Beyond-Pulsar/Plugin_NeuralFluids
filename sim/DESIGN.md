@@ -114,7 +114,8 @@ equal sweep count and at equal GPU time (the solver owner measures GPU time).
 * Step: colliders -> labels + solid face velocities; advect velocity and species (MacCormack with a
   min/max limiter, CFL sub-steps); body forces (gravity, vorticity confinement, emitters); viscosity
   (implicit Jacobi iterations when `nu` is large); `Projection`; clamp.
-* Colliders: analytic SDF sphere / box / capsule, static or moving (velocity), rasterised each step.
+* Colliders: analytic SDF sphere / box / capsule, static or moving (linear and angular velocity), rasterised each step
+  through a per-tile mask of the colliders near it (`ColliderTable`; a host may write its records on the GPU).
   Boundaries: closed or open per side.
 * Optional separate `.scene` helpers in `nf_solver::scenes`: smoke plume, hot plume, two-fluid
   Rayleigh-Taylor, dam-like gas release, flow through obstacles.

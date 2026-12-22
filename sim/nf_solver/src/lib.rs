@@ -7,6 +7,7 @@
 pub mod kernels;
 pub mod mac;
 pub mod projection;
+pub mod colliders;
 pub mod domain;
 pub mod fluid;
 pub mod quality;
@@ -21,6 +22,7 @@ pub mod casedump;
 pub mod scaled;
 #[cfg(feature = "standalone")]
 pub mod neural;
+pub use colliders::*;
 pub use domain::*;
 pub use fluid::*;
 pub use mac::*;

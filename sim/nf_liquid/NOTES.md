@@ -11,7 +11,7 @@ measurement on this machine (RTX 4090, wgpu 30 / Vulkan, release build). The GPU
 | `src/system.rs` | `LiquidSystem`: pool, seeding, `step(dt)`, accessors, `time_stages` |
 | `src/scenes.rs` | six scenes (`scenes::names()`, `scenes::build`) |
 | `shaders/liquid.wgsl` | p2g, normalize, cells, push, extrap, faces, visc, g2p, spawn |
-| `tests/liquid.rs` | 9 asserting tests; `examples/bench.rs` (renders: `nf_final/examples/render_scenes.rs`) |
+| `tests/liquid.rs` | 10 asserting tests; `examples/bench.rs` (renders: `nf_final/examples/render_scenes.rs`) |
 
 ## Algorithm (one encoder and one submit per `step`, no blocking readback)
 Per sub-step: clear grid (`clear_buffer`), spawn emitters, **P2G** (trilinear weights, i32 fixed-point atomics, scale 2^16: bit-exact
@@ -21,7 +21,8 @@ AIR; per-cell density/viscosity from the per-species splat; normalised density `
 optional implicit Jacobi viscosity (20 iterations, only if a species has viscosity > 0), `nf_solver::Projection` (warm start, 2 x V(2,2)),
 **G2P** (FLIP 0.97 / PIC rest), RK2 advection, density correction, domain and collider collisions (push out to 0.6 cell, remove
 relative normal velocity), kill outside open sides. Emitters spawn into a ring of dead slots (rate x dt computed on the CPU).
-Colliders have one pose per sub-step (kinematic ones move by `velocity * dt`). `Substeps::Adaptive` reads the max speed back one step late
+Colliders are `nf_solver`'s `ColliderTable` (one pose per sub-step: kinematic ones move by `velocity * dt` on the GPU). **cull_fill** drops
+appended particles that start within the margin of a collider, once, before the first sub-step, so a fill needs no colliders on the CPU. `Substeps::Adaptive` reads the max speed back one step late
 (non-blocking); `Fixed(n)` is deterministic. Affine (APIC) transfer is **not** done: FLIP with a PIC blend.
 Gravity acts in full on liquid faces; densities enter only through beta (so 1:3 liquids layer).
 
@@ -72,8 +73,8 @@ With 1xV(2,2): 1.39 / 1.95 ms. Cost scales with particle count (p2g ~ 48 atomics
 ## Limitations / not done
 * No APIC; the free surface is the plain Dirichlet q=0 at air cell centres (no ghost-fluid), so the surface is first order; residual
   surface noise. Liquid with no AIR cell at all (closed, full) is singular and unsupported (`singular = false`).
-* Droplet/sheet detail is limited by the cell size; no foam, no surface tension. Viscosity is explicit-wall free-slip. Spawned particles may overlap colliders.
-* Seed before stepping; emitter pool is a ring (needs capacity for what is emitted before slots recycle). Max 16 colliders, 16 emitters, 8 sub-steps, 4 species.
+* Droplet/sheet detail is limited by the cell size; no foam, no surface tension. Viscosity is explicit-wall free-slip. Emitted particles may overlap colliders.
+* Seed before stepping; emitter pool is a ring (needs capacity for what is emitted before slots recycle). Max 256 colliders by default (`max_colliders`), 16 emitters, 8 sub-steps, 4 species.
 * The `helio-architecture` skill was not loaded: no Helio / plugin crate was touched (standalone `sim/` workspace only).
 
 ## Hero visual-validation cycle (2026-12-21)

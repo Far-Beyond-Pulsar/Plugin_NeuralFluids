@@ -75,6 +75,7 @@ fn expand(body: &str, snippets: &HashMap<String, String>) -> String {
     let mut out = String::new();
     for line in body.lines() {
         if line.trim() == "// SDF" {
+            out.push_str(nf_solver::kernels::COLLIDER_QUERY_WGSL);
             out.push_str(&snippets["sdf"]);
         } else if let Some(r) = line.trim().strip_prefix("// SAMP ") {
             let mut it = r.split_whitespace();
@@ -97,7 +98,8 @@ impl Pipes {
         let (common, snippets, kernels) = sections(SOURCE);
         let mut map = HashMap::new();
         for (name, nbuf, body) in kernels {
-            let src = format!("{common}\n{}", expand(&body, &snippets));
+            // the solver's collider record (one definition) after the common section
+            let src = format!("{common}\n{}\n{}", nf_solver::kernels::COLLIDER_WGSL, expand(&body, &snippets));
             let k = make_kernel(device, &name, &src, nbuf);
             map.insert(name, k);
         }

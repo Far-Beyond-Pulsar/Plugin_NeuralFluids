@@ -1,14 +1,35 @@
 use nf_core::Gpu;
 use nf_render::procedural::*;
 use nf_render::*;
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-fn gpu() -> Option<Arc<Gpu>> {
-    let g = Gpu::new();
+/// One device for the whole binary, used by one test at a time. A device per test deadlocks the process on
+/// Windows: NVIDIA's driver loads a library while holding its own lock (`vkCreateDevice`), and a thread that
+/// exits (wgpu's WGL instance thread, another test) holds the loader lock while its detach wants the driver's.
+/// Concurrent instances also lose the Vulkan adapter now and then and fall back to DX12, whose FXC cannot
+/// compile `cs_main`. One at a time also keeps the timings meaningful.
+struct TestGpu {
+    gpu: Arc<Gpu>,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Deref for TestGpu {
+    type Target = Arc<Gpu>;
+    fn deref(&self) -> &Arc<Gpu> {
+        &self.gpu
+    }
+}
+
+fn gpu() -> Option<TestGpu> {
+    static G: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
+    static TURN: Mutex<()> = Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let g = G.get_or_init(Gpu::new).clone();
     if g.is_none() {
         eprintln!("no GPU adapter, skipping");
     }
-    g
+    g.map(|gpu| TestGpu { gpu, _turn: turn })
 }
 
 fn up(gpu: &Gpu, data: &[f32]) -> wgpu::Buffer {

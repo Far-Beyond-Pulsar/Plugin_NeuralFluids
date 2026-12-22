@@ -162,7 +162,7 @@ fn sphere_cfg(dims: [u32; 3], dx: f32, vel: [f32; 3], kinematic: bool) -> FluidC
     cfg.gravity = [0.0; 3];
     cfg.boundaries = Boundaries { open_lo: [true, false, false], open_hi: [true, false, false] };
     let sh = Shape::Sphere { center: [0.5 * dims[0] as f32 * dx, 0.5 * dims[1] as f32 * dx, 0.5 * dims[2] as f32 * dx], radius: 6.0 * dx };
-    cfg.colliders = vec![Collider { shape: sh, velocity: vel, kinematic }];
+    cfg.colliders = vec![Collider { shape: sh, velocity: vel, angular_velocity: [0.0; 3], kinematic }];
     cfg.projection = ProjectionKind::Exact;
     cfg
 }
@@ -275,4 +275,142 @@ fn every_scene_runs_finite_and_moves() {
         println!("{}: species total {tot:.1}, max|u| {umax:.2}", info.name);
         assert!(tot > 1.0 && umax > 0.05, "{}: nothing happens", info.name);
     }
+}
+
+/// More colliders than the old 16-entry table: every one of 40 small spheres solidifies its centre cell (each its
+/// own record), and replacing them with none frees every cell.
+#[test]
+fn forty_colliders_all_act_and_removing_them_frees_their_cells() {
+    let Some(gpu) = gpu() else { return };
+    let dims = [64u32, 32, 64];
+    let dx = 1.0 / 32.0;
+    let mut cfg = FluidConfig::new(dims, dx);
+    cfg.gravity = [0.0; 3];
+    cfg.substeps = Some(1);
+    let mut centres = Vec::new();
+    for i in 0..8 {
+        for k in 0..5 {
+            centres.push([(4.0 + 7.5 * i as f32) * dx, 16.0 * dx, (6.0 + 12.0 * k as f32) * dx]);
+        }
+    }
+    cfg.colliders = centres.iter().map(|&c| Collider::fixed(Shape::Sphere { center: c, radius: 1.5 * dx })).collect();
+    let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), cfg);
+    s.step(0.01);
+    let lab = s.read_labels();
+    let sid: Vec<u32> = gpu.read(&s.g.solid, s.n_cells());
+    let cell = |c: [f32; 3]| {
+        let q = c.map(|v| (v / dx) as usize);
+        q[0] + 64 * (q[1] + 32 * q[2])
+    };
+    let mut ids: Vec<u32> = centres.iter().map(|&c| sid[cell(c)]).collect();
+    assert!(centres.iter().all(|&c| lab[cell(c)] == SOLID), "every sphere's centre cell is solid");
+    ids.sort();
+    ids.dedup();
+    println!("40 colliders: {} distinct records hold their centre cells", ids.len());
+    assert_eq!(ids.len(), 40);
+    assert_eq!(ids, (1..=40).collect::<Vec<u32>>());
+    s.set_colliders(&[]);
+    s.step(0.01);
+    assert!(s.read_labels().iter().all(|&l| l != SOLID), "no collider left, no solid cell");
+}
+
+/// A capsule along x spinning about z (no translation): every face between one of its cells and the medium
+/// carries the normal component of `ω × (face − centre)` (the analytic surface velocity), and the medium is
+/// dragged the way it turns: up beside the +x end, down beside the −x end.
+#[test]
+fn a_spinning_capsule_drags_the_medium_with_its_surface_velocity() {
+    let Some(gpu) = gpu() else { return };
+    let (nx, ny, nz) = (64usize, 48usize, 32usize);
+    let dims = [nx as u32, ny as u32, nz as u32];
+    let dx = 1.0 / 32.0;
+    let mut cfg = FluidConfig::new(dims, dx);
+    cfg.gravity = [0.0; 3];
+    cfg.substeps = Some(1);
+    cfg.projection = ProjectionKind::Exact;
+    let c = [1.0, 0.75, 0.5];
+    let omega = 2.0f32;
+    cfg.colliders = vec![Collider {
+        shape: Shape::Capsule { a: [c[0] - 0.5, c[1], c[2]], b: [c[0] + 0.5, c[1], c[2]], radius: 0.1 },
+        velocity: [0.0; 3],
+        angular_velocity: [0.0, 0.0, omega],
+        kinematic: false,
+    }];
+    let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), cfg);
+    for _ in 0..3 {
+        s.step(0.01);
+    }
+    let lab = s.read_labels();
+    let [_, v, _] = s.read_velocity();
+    // y faces between a solid cell and a non-solid one: v = (ω × r).y = ω (x − cx)
+    let (mut checked, mut worst) = (0, 0.0f32);
+    for z in 0..nz {
+        for y in 1..ny {
+            for x in 0..nx {
+                let (lo, hi) = (lab[x + nx * (y - 1 + ny * z)], lab[x + nx * (y + ny * z)]);
+                if (lo == SOLID) != (hi == SOLID) {
+                    let fx = (x as f32 + 0.5) * dx;
+                    let want = omega * (fx - c[0]);
+                    worst = worst.max((v[x + nx * (y + (ny + 1) * z)] - want).abs());
+                    checked += 1;
+                }
+            }
+        }
+    }
+    // the medium beside each end, just above and below the capsule's axis, at its middle depth
+    let zc = (c[2] / dx) as usize;
+    let mean_v = |x0: f32, x1: f32| {
+        let (mut sum, mut n) = (0.0f64, 0);
+        for y in 0..ny {
+            for x in 0..nx {
+                let (px, py) = ((x as f32 + 0.5) * dx, (y as f32 + 0.5) * dx);
+                if px > x0 && px < x1 && (py - c[1]).abs() < 0.2 && lab[x + nx * (y + ny * zc)] == FLUID {
+                    sum += 0.5 * (v[x + nx * (y + (ny + 1) * zc)] + v[x + nx * (y + 1 + (ny + 1) * zc)]) as f64;
+                    n += 1;
+                }
+            }
+        }
+        sum / n.max(1) as f64
+    };
+    let (right, left) = (mean_v(c[0] + 0.3, c[0] + 0.6), mean_v(c[0] - 0.6, c[0] - 0.3));
+    println!("spinning capsule: {checked} wall y-faces, worst |v - ω (x - cx)| {worst:.2e} m/s; medium beside the +x end {right:+.3} m/s, beside the −x end {left:+.3} m/s (surface speed there ±{:.2})", omega * 0.45);
+    assert!(checked > 100);
+    assert!(worst < 1e-4, "wall faces carry the analytic surface velocity ({worst})");
+    assert!(right > 0.05 && left < -0.05, "the medium turns with the capsule ({right}, {left})");
+    assert!((right + left).abs() < 0.1 * (right - left), "symmetric about the centre ({right}, {left})");
+}
+
+/// A kinematic collider moves on the GPU; setting the same pose again puts it back (the table must not take the
+/// records it last uploaded for what the GPU holds).
+#[test]
+fn setting_a_moved_collider_back_to_its_start_moves_it_back() {
+    let Some(gpu) = gpu() else { return };
+    let dims = [32u32, 16, 16];
+    let dx = 1.0 / 16.0;
+    let start = Collider::moving(Shape::Sphere { center: [0.5, 0.5, 0.5], radius: 0.2 }, [2.0, 0.0, 0.0]);
+    let mut cfg = FluidConfig::new(dims, dx);
+    cfg.substeps = Some(1);
+    cfg.colliders = vec![start];
+    let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), cfg);
+    // several steps in one submission: the last one sees the collider moved by the ones before
+    let solid_x = |s: &FluidSystem| {
+        let lab = s.read_labels();
+        let xs: Vec<f32> = lab.iter().enumerate().filter(|(_, &l)| l == SOLID).map(|(i, _)| ((i % 32) as f32 + 0.5) * dx).collect();
+        xs.iter().sum::<f32>() / xs.len().max(1) as f32
+    };
+    let run = |s: &mut FluidSystem| {
+        s.begin_submit();
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        for _ in 0..4 {
+            s.encode_step(&mut enc, 0.05).unwrap();
+        }
+        gpu.queue.submit([enc.finish()]);
+    };
+    run(&mut s);
+    let moved = solid_x(&s);
+    s.set_colliders(&[start]);
+    s.step(0.05);
+    let back = solid_x(&s);
+    println!("moving collider: centre x {moved:.3} at the fourth step of a submission (0.9 expected: it moves before each step), {back:.3} one step after setting the start pose (0.6)");
+    assert!((moved - 0.9).abs() < dx, "{moved}");
+    assert!((back - 0.6).abs() < dx, "{back}");
 }

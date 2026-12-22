@@ -435,3 +435,39 @@ fn counts_and_centre_of_mass_are_reproducible() {
     assert_eq!(runs[0].0, runs[1].0);
     assert!(dc < 1e-3);
 }
+
+/// Particles appended where a collider stands are dropped on the GPU before the first step (whatever wrote the
+/// colliders: here the CPU, with no CPU filtering of the points), and the rest keep their count through steps.
+#[test]
+fn appended_particles_inside_a_collider_are_dropped_and_the_rest_kept() {
+    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(gpu) = gpu() else { return };
+    let (dims, dx) = ([32u32, 32, 32], 1.0 / 32.0);
+    let mut c = LiquidConfig::new(dims, dx);
+    c.capacity = 32 * 32 * 32 * 8;
+    c.substeps = Substeps::Fixed(1);
+    let ball = Shape::Sphere { center: [0.5, 0.3, 0.5], radius: 0.15 };
+    c.colliders = vec![Collider::fixed(ball)];
+    let mut s = LiquidSystem::new(&gpu, c.clone());
+    // a lattice over the low half, ignoring the collider (as a host's fill does)
+    let mut ps = Vec::new();
+    for z in 0..64 {
+        for y in 0..32 {
+            for x in 0..64 {
+                ps.push([(x as f32 + 0.5) * 0.5 * dx, (y as f32 + 0.5) * 0.5 * dx, (z as f32 + 0.5) * 0.5 * dx, 0.0]);
+            }
+        }
+    }
+    let margin = c.collider_margin * dx;
+    let outside = ps.iter().filter(|p| shape_sdf(&ball, [p[0], p[1], p[2]]) >= margin).count();
+    s.append_points(&ps, [0.0; 3]);
+    s.step(0.0);
+    let after = s.alive_count();
+    for _ in 0..50 {
+        s.step(0.01);
+    }
+    let later = s.alive_count();
+    println!("appended {} particles, {} start outside the collider's margin: {} alive after the first step, {} after 50 more", ps.len(), outside, after, later);
+    assert_eq!(after, outside);
+    assert_eq!(later, outside, "closed box: no particle lost");
+}

@@ -91,8 +91,8 @@ with the iteration log and the limitations found.
   the cell density is their mixture. Gravity acts uniformly and the *variable-density* pressure
   projection does the rest, so heavy fluid sinks through light fluid, layers settle, and smoke lighter
   or heavier than air rises or pours, with no per-fluid special cases.
-* **Colliders** are analytic spheres, boxes and capsules, static or moving; faces touching a collider carry
-  its velocity (free slip), so flow wraps around obstacles and a dragged sphere leaves a wake.
+* **Colliders** are analytic spheres, boxes and capsules (256 by default), static, moving or spinning; faces touching a
+  collider carry its velocity there (`v + w x r`, free slip), so flow wraps around obstacles and a dragged sphere leaves a wake.
 * Advection is MacCormack with a min/max limiter for species and semi-Lagrangian for velocity (the
   default; velocity MacCormack gave grid-scale stripes in our plume scene), with CFL sub-stepping.
   BFECC, RK3 tracing and limited cubic are opt-in options.
@@ -390,7 +390,8 @@ All of these are tests that assert numbers (`cargo test --workspace --release`):
   (a regression test for a bug the liquid work found: a coarse cell with any AIR child must be AIR), GPU network parity with the CPU forward.
 * **Physics:** hydrostatic rest (max speed 6.7e-8 of the natural scale with exact projection), species mass drift 7e-7 over 100 closed-box steps,
   Rayleigh-Taylor growth rate 20 percent below linear theory at 32 cells per wavelength (shrinking to 10 percent at 128; not within a few percent, and we
-  say so), zero normal velocity on every collider face and divergence-free flow outside it, moving collider velocity exact.
+  say so), zero normal velocity on every collider face and divergence-free flow outside it, moving collider velocity exact, a spinning capsule's faces carry `w x r`
+  and turn the medium with it, 40 colliders in one box each hold their own cells.
 * **Liquid:** particle count constant and volume drift 0.17 percent over 500 sloshing steps, hydrostatic pool speed 0.0037 sqrt(gH), no
   particle inside a collider (closest 0.44 cell), two liquids of density 1:3 settle into layers, honey spreads at 0.60 of water's speed, and the dam-break
   front speed is **0.82 of the Ritter prediction** (the front is still accelerating during the measurement window; we do not claim agreement to
@@ -411,7 +412,7 @@ All of these are tests that assert numbers (`cargo test --workspace --release`):
 * Liquids: no surface tension, no air entrainment or bubbles, no ghost-fluid free-surface correction, FLIP not APIC. Thin sheets and droplets are
   blobby at 1-2.5 cm cells; shallow films show a comb pattern (unconfirmed cause: sim ripple through refraction); impacts above about 5 m/s turn to spray.
   The hero render look is far too slow for real time.
-* Colliders: spheres, boxes and capsules only (a ramp is a staircase), 16 colliders, 16 emitters, 4 species, 8 sub-steps.
+* Colliders: spheres, boxes and capsules only (a ramp is a staircase), 256 colliders by default (`max_colliders`; more are dropped, in order), 16 emitters, 4 species, 8 sub-steps.
 * The multigrid checkerboard case (1:100 in 8-cell blocks) needs W-cycles; V-cycles contract at 0.685.
 * GPU time is not exactly idle-GPU time (2-5 percent background load in the earlier pass, 25-50 percent in the 2026-12-21 one), and fps numbers are engine-side only (no window or present).
 * The scattering network has not been compared to a reference path tracer.

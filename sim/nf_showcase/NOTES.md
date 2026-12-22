@@ -91,7 +91,7 @@ recorded frames (step + sync, no readbacks for the debug view), render ms/frame 
   (forcing is not physical turbulence).
 * `pillar_wind` and `sphere_wake` read less well in the lit volume than in their slices (curtains are viewed as blinds, the
   wake is hidden by the dense layer); the debug view shows the physics much better.
-* Ramp is a five-step staircase (the solver has only axis-aligned boxes, spheres and capsules, 16 colliders).
+* Ramp is a five-step staircase (built when the solver took only axis-aligned boxes and 16 colliders; it now takes turned boxes and 256).
 * Closed-box RT renders as a translucent cube; ground checker is busy next to white smoke.
 * GIF sizes: 6-11 MB beauty, 11-25 MB debug (256-colour palette per frame, no frame differencing): too large for a README as-is.
 * Hot plume still reaches the top of the frame near the end; vortex rings stop before the interesting late instabilities

@@ -33,10 +33,6 @@ wgpu = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-scene-join = { workspace = true }
 helio-pass-neural-fluids = { workspace = true }
-# Neural fog's api, read across plugins: the obstacle source rows physics
-# derives for colliders flagged `fog_obstacle`. Fluids places them into its own
-# obstacle rows; a dedicated `fluid_obstacle` flag is future work.
-helio-neural-fog-api = { workspace = true }
 
 [lints]
 workspace = true
