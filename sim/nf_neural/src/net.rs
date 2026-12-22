@@ -764,6 +764,8 @@ impl Net {
         Ok(Net { cfg, layers, theta })
     }
 
+    // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
+    #[allow(clippy::disallowed_methods)]
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
@@ -771,6 +773,8 @@ impl Net {
         std::fs::write(path, self.to_bytes())
     }
 
+    // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
+    #[allow(clippy::disallowed_methods)]
     pub fn load(path: &std::path::Path) -> Result<Net, String> {
         Net::from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)
     }

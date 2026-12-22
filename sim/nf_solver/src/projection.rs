@@ -688,6 +688,8 @@ pub fn cpu_stats(dims: [u32; 3], lab: &[u32], b: [&[f32]; 3], uvw: [&[f32]; 3], 
 
 #[cfg(feature = "standalone")]
 /// Write one projection case in the `NFPC` format of DESIGN.md (`q_prev` / `q_ref` default to zeros / NaN).
+// A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
+#[allow(clippy::disallowed_methods)]
 pub fn dump_case(gpu: &Gpu, g: &MacBuffers, path: &std::path::Path, q_prev: Option<&[f32]>, q_ref: Option<&[f32]>) -> std::io::Result<()> {
     let n = g.n_cells();
     let fc = g.face_counts();
