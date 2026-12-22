@@ -16,10 +16,68 @@ status = "verified"
 
 [[buffer]]
 key = "neural_fluids_obstacles"
-producers = ["PlacedCollider"]
-consumers = []
+producers = []
+consumers = ["helio-pass-neural-fluids"]
 owner = "helio_pass_neural_fluids::scene_rows"
 disposition = "keep: the join's placed collision sources (helio_frame_api::collision::PlacedCollider, the frame's placement, flagged for fluids), gathered on the GPU by the pass into each simulated volume's solver as its colliders; empty without a producer"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/neural_fluids/tests/scene_rows.rs (colliders_flagged_for_fluids_become_placed_obstacles, only_sources_meant_for_fluids_are_placed, without_a_producer_nothing_is_placed)"
 status = "verified"
+
+[[schema]]
+type = "FluidVolumeComponent"
+path = "neural_fluids_component::component::FluidVolumeComponent"
+buffers = []
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "its GPU registration writes NeuralFluidsSourceRow and its clear zeroes it; the authored type has no columns"
+owner = "neural_fluids_component"
+disposition = "keep: manual GPU mirror and clear registrations dispatch to NeuralFluidsSourceRow, which owns the GPU columns"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs"
+status = "unverified"
+
+[[schema]]
+type = "NeuralFluidsSourceRow"
+path = "neural_fluids_component::NeuralFluidsSourceRow"
+buffers = ["neural_fluids_sources"]
+clears_on_remove = true
+releases_var_len = false
+registered = true
+writer = "FluidVolumeComponent's GPU registration, on every insert, write, removal and replay"
+owner = "neural_fluids_component"
+disposition = "keep: the input of the plugin's row join (neural_fluids_sources)"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs"
+status = "unverified"
+
+[[buffer]]
+key = "neural_fluids_sources"
+producers = ["NeuralFluidsSourceRow"]
+consumers = []
+owner = "neural_fluids_component"
+disposition = "keep: the source rows, the row join's input"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs"
+status = "unverified"
+
+[[buffer]]
+key = "neural_fluids_volumes"
+producers = []
+consumers = ["helio-pass-neural-fluids"]
+owner = "neural_fluids feature (row join output)"
+disposition = "keep: the placed volumes the march reads"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs"
+status = "unverified"
+
+[[pass]]
+crate = "helio-pass-neural-fluids"
+in_default_graph = false
+reads = ["neural_fluids_obstacles", "neural_fluids_volumes", "scene_lights"]
+owner = "helio-pass-neural-fluids"
+disposition = "keep: marches the placed volumes with the lights and composites them"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs"
+status = "unverified"
