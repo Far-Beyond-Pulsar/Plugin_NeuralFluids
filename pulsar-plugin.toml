@@ -5,7 +5,7 @@ name = "Neural Fluids"
 description = "General-purpose fluids: density volumes (smoke, simulated gases, FLIP liquids) whose multiple scattering comes from a small neural network: their component, rows and renderer feature"
 enabled_by_default = true
 provides = [
-  { id = "pulsar.neural_fluids.rows", kind = "buffer", members = ["neural_fluids_volumes"] },
+  { id = "pulsar.neural_fluids.rows", kind = "buffer", members = ["neural_fluids_volumes", "neural_fluids_obstacles"] },
 ]
 # Optional: without the lights the volumes are lit by nothing and only dim and emit.
 requires = [

@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The first of the neural fluids debug views' modes.
-pub const DEBUG_VIEW_FIRST: u32 = 420;
+pub const DEBUG_VIEW_FIRST: u32 = 430;
 
 pub const DEBUG_VIEWS: [DebugViewDescriptor; 2] = [
     DebugViewDescriptor {
