@@ -4,7 +4,6 @@
 // @common
 struct P { d: vec4<u32>, a: vec4<u32>, f: vec4<f32>, g: vec4<f32> };
 @group(0) @binding(0) var<uniform> p: P;
-struct Coll { a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32> };
 struct Emit { a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32> };
 const SW: f32 = 65536.0;
 
@@ -15,33 +14,17 @@ fn cell_of(x: vec3<f32>, n: vec3<u32>) -> vec3<u32> {
 fn cidx(c: vec3<u32>, n: vec3<u32>) -> u32 { return c.x + n.x * (c.y + n.y * c.z); }
 
 // @snippet sdf
-// needs `colls`; p.a.y = collider count, p.a.z = offset of this substep's pose block
-fn sdf_one(k: Coll, x: vec3<f32>) -> f32 {
-  let kind = u32(k.a.x);
-  if (kind == 0u) { return length(x - k.b.xyz) - k.a.y; }
-  if (kind == 1u) {
-    let q = abs(x - k.b.xyz) - k.c.xyz;
-    return length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
-  }
-  let pa = x - k.b.xyz;
-  let ba = k.c.xyz - k.b.xyz;
-  let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-12), 0.0, 1.0);
-  return length(pa - ba * h) - k.a.y;
+// after nf_solver's collider queries (`collider_query.wgsl`): needs `colls` (the table, its header first) and
+// `cmask` (its tile mask); `tile` is the tile of the point (`coll_tile`)
+// (distance to the nearest collider, its record index; 0 for none)
+fn world_sdf(x: vec3<f32>, tile: u32) -> vec2<f32> {
+  return coll_nearest(tile, x);
 }
-// (distance to the nearest collider, its index)
-fn world_sdf(x: vec3<f32>) -> vec2<f32> {
-  var best = 1.0e9; var id = -1.0;
-  for (var k = 0u; k < p.a.y; k++) {
-    let d = sdf_one(colls[p.a.z + k], x);
-    if (d < best) { best = d; id = f32(k); }
-  }
-  return vec2<f32>(best, id);
-}
-fn world_grad(x: vec3<f32>) -> vec3<f32> {
+fn world_grad(x: vec3<f32>, tile: u32) -> vec3<f32> {
   let e = 0.25 * p.f.x;
-  let gx = world_sdf(x + vec3<f32>(e, 0.0, 0.0)).x - world_sdf(x - vec3<f32>(e, 0.0, 0.0)).x;
-  let gy = world_sdf(x + vec3<f32>(0.0, e, 0.0)).x - world_sdf(x - vec3<f32>(0.0, e, 0.0)).x;
-  let gz = world_sdf(x + vec3<f32>(0.0, 0.0, e)).x - world_sdf(x - vec3<f32>(0.0, 0.0, e)).x;
+  let gx = world_sdf(x + vec3<f32>(e, 0.0, 0.0), tile).x - world_sdf(x - vec3<f32>(e, 0.0, 0.0), tile).x;
+  let gy = world_sdf(x + vec3<f32>(0.0, e, 0.0), tile).x - world_sdf(x - vec3<f32>(0.0, e, 0.0), tile).x;
+  let gz = world_sdf(x + vec3<f32>(0.0, 0.0, e), tile).x - world_sdf(x - vec3<f32>(0.0, 0.0, e), tile).x;
   let g = vec3<f32>(gx, gy, gz);
   let l = length(g);
   if (l < 1e-9) { return vec3<f32>(0.0, 1.0, 0.0); }
@@ -171,8 +154,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
 // ---------------------------------------------------------------------------------------------------
 // labels, per-cell density and viscosity, normalised particle density
-// p.a = (_, ncoll, coll offset), p.f = (dx, 1/dx, particles per cell, reference density)
-// @kernel cells 9
+// p.f = (dx, 1/dx, particles per cell, reference density); the colliders: `colls` and its tile mask
+// @kernel cells 10
 @group(0) @binding(1) var<storage, read_write> occ: array<atomic<i32>>;
 @group(0) @binding(2) var<storage, read_write> dens: array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read> colls: array<Coll>;
@@ -182,6 +165,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 @group(0) @binding(7) var<storage, read_write> nu: array<f32>;
 @group(0) @binding(8) var<storage, read_write> cn: array<f32>;
 @group(0) @binding(9) var<storage, read> sp: array<vec4<f32>>;
+@group(0) @binding(10) var<storage, read> cmask: array<u32>;
 // SDF
 @compute @workgroup_size(8, 8, 4)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -190,8 +174,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   let i = cidx(g, n);
   let nc = n.x * n.y * n.z;
   let centre = (vec3<f32>(g) + vec3<f32>(0.5)) * p.f.x;
-  let wd = world_sdf(centre);
-  if (wd.x < 0.0) { lab[i] = 2u; sid[i] = u32(wd.y) + 1u; rho[i] = p.f.w; nu[i] = 0.0; cn[i] = 0.0; return; }
+  let wd = world_sdf(centre, coll_tile(g, n));
+  if (wd.x < 0.0) { lab[i] = 2u; sid[i] = u32(wd.y); rho[i] = p.f.w; nu[i] = 0.0; cn[i] = 0.0; return; }
   sid[i] = 0u;
   var W = 0.0; var R = 0.0; var V = 0.0;
   for (var k = 0u; k < 4u; k++) {
@@ -282,7 +266,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
 // ---------------------------------------------------------------------------------------------------
 // projection coefficients, wall velocities, the saved pre-force velocity (FLIP) and gravity.
-// p.a = (open mask, ncoll, coll offset), p.f = (dx, 1/dx, dt, reference density), p.g = gravity
+// p.a = (open mask), p.f = (dx, 1/dx, dt, reference density), p.g = gravity; a wall face takes the normal
+// component of its solid's velocity there (`coll_velocity`: its spin included)
 // @kernel faces 13
 @group(0) @binding(1) var<storage, read> lab: array<u32>;
 @group(0) @binding(2) var<storage, read> sid: array<u32>;
@@ -310,6 +295,8 @@ fn face(a: u32, g: vec3<u32>, n: vec3<u32>) {
   var lo = g; if (hasl) { lo[a] = g[a] - 1u; }
   let il = cidx(lo, n);
   let ih = cidx(g, n);
+  var fp = (vec3<f32>(g) + vec3<f32>(0.5)) * p.f.x;
+  fp[a] -= 0.5 * p.f.x;
   var b = 0.0;
   var wall = false;
   var wallv = 0.0;
@@ -318,7 +305,7 @@ fn face(a: u32, g: vec3<u32>, n: vec3<u32>) {
     if (ll == 2u || lh == 2u) {
       wall = true;
       var s = sid[il]; if (ll != 2u) { s = sid[ih]; }
-      wallv = colls[p.a.z + s - 1u].d[a];
+      wallv = coll_velocity(colls[s], fp)[a];
     } else if (ll == 0u && lh == 0u) { b = 0.0; }
     else if (ll == 0u) { b = rho_ref / rho[ih]; }
     else if (lh == 0u) { b = rho_ref / rho[il]; }
@@ -327,7 +314,7 @@ fn face(a: u32, g: vec3<u32>, n: vec3<u32>) {
     var ic = ih; if (hasl) { ic = il; }
     let bit = 2u * a + select(0u, 1u, hasl);
     let open = ((p.a.x >> bit) & 1u) != 0u;
-    if (lab[ic] == 2u) { wall = true; wallv = colls[p.a.z + sid[ic] - 1u].d[a]; }
+    if (lab[ic] == 2u) { wall = true; wallv = coll_velocity(colls[sid[ic]], fp)[a]; }
     else if (open) { if (lab[ic] == 1u) { b = rho_ref / rho[ic]; } }
     else { wall = true; }
   }
@@ -398,9 +385,9 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
 // ---------------------------------------------------------------------------------------------------
 // grid -> particles (FLIP/PIC), RK2 advection, density correction, collisions, kill outside open sides.
-// p.a = (particle slots, ncoll, coll offset, open mask), p.f = (dx, 1/dx, flip ratio, dt),
+// p.a = (particle slots, _, _, open mask), p.f = (dx, 1/dx, flip ratio, dt),
 // p.g = (collider margin in metres, friction, max speed, density push strength in metres)
-// @kernel g2p 12
+// @kernel g2p 13
 @group(0) @binding(1) var<storage, read_write> pos: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> vel: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> uu: array<f32>;
@@ -413,6 +400,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 @group(0) @binding(10) var<storage, read> lab: array<u32>;
 @group(0) @binding(11) var<storage, read> colls: array<Coll>;
 @group(0) @binding(12) var<storage, read_write> maxs: array<atomic<u32>>;
+@group(0) @binding(13) var<storage, read> cmask: array<u32>;
 // SDF
 // SAMP su uu 0
 // SAMP sv vv 1
@@ -471,16 +459,17 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
         if (!(hi_open && x1[a] > L[a] - wm) && x1[a] > L[a] - wm) { x1[a] = L[a] - wm; if (v[a] > 0.0) { v[a] = 0.0; } }
       }
       // colliders
-      if (p.a.y > 0u) {
+      if (coll_count() > 0u) {
         for (var it = 0u; it < 3u; it++) {
-          let wd = world_sdf(x1);
-          var lim = p.g.x;
           let ci = cell_of(x1, n);
+          let tile = coll_tile(ci, n);
+          let wd = world_sdf(x1, tile);
+          var lim = p.g.x;
           if (lab[cidx(ci, n)] == 2u) { lim = max(lim, 0.95 * dx); }
           if (wd.x < lim) {
-            let nrm = world_grad(x1);
+            let nrm = world_grad(x1, tile);
             x1 += nrm * (lim - wd.x);
-            let vs = colls[p.a.z + u32(wd.y)].d.xyz;
+            let vs = coll_velocity(colls[u32(wd.y)], x1);
             let vr = v - vs;
             let vnn = dot(vr, nrm);
             if (vnn < 0.0) {
@@ -567,6 +556,29 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
   }
   pos[slot] = vec4<f32>(x, e.a.y);
   vel[slot] = vec4<f32>(v, 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// particles appended in slots p.a.x..p.a.y that start within p.g.x metres of a collider are dropped (dead), so a
+// fill keeps out of the colliders whatever wrote them (the CPU or a host on the GPU).
+// p.f = (dx, 1/dx, _, _)
+// @kernel cull_fill 4
+@group(0) @binding(1) var<storage, read_write> pos: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> vel: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> colls: array<Coll>;
+@group(0) @binding(4) var<storage, read> cmask: array<u32>;
+// SDF
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = p.a.x + pidx(g, nw);
+  if (i >= p.a.y) { return; }
+  let pr = pos[i];
+  if (pr.w < 0.0) { return; }
+  let n = p.d.xyz;
+  if (world_sdf(pr.xyz, coll_tile(cell_of(pr.xyz, n), n)).x < p.g.x) {
+    pos[i] = vec4<f32>(-1.0e4, -1.0e4, -1.0e4, -1.0);
+    vel[i] = vec4<f32>(0.0);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------

@@ -4,11 +4,12 @@
 @group(0) @binding(4) var<storage, read_write> rho: array<f32>;
 @group(0) @binding(5) var<storage, read_write> nu: array<f32>;
 @group(0) @binding(6) var<storage, read_write> ext: array<f32>;
-@group(0) @binding(7) var<storage, read_write> colls: array<Coll>;
+@group(0) @binding(7) var<storage, read> colls: array<Coll>;
 @group(0) @binding(8) var<storage, read_write> emits: array<Emit>;
 @group(0) @binding(9) var<storage, read_write> sp: array<vec4<f32>>;
+@group(0) @binding(10) var<storage, read> cmask: array<u32>;
 // SCENE_COMMON
-// p.a.x ncoll, p.a.y nemit; p.f = (rho_bg, dt, nu_bg, dx)
+// p.a.y nemit (the colliders: the table in `colls`, its header first, and its tile mask); p.f = (rho_bg, dt, nu_bg, dx)
 // sp[0] densities, sp[1] kinematic viscosities, sp[2] extinctions, sp[3] dissipation rates (per species, vec4)
 fn body(g: vec3<u32>) {
   let n = p.d.xyz;
@@ -16,8 +17,8 @@ fn body(g: vec3<u32>) {
   let i = g.x + n.x * (g.y + n.y * g.z);
   let rho_bg = p.f.x; let dt = p.f.y; let nu_bg = p.f.z; let dx = p.f.w;
   let pos = (vec3<f32>(g) + vec3<f32>(0.5)) * dx;
-  var s = 0u;
-  for (var k = 0u; k < p.a.x; k++) { if (sdf_coll(colls[k], pos) < 0.0) { s = k + 1u; break; } }
+  // the collider holding the cell (its record index), 0 for none
+  let s = coll_inside(coll_tile(g, n), pos);
   sid[i] = s;
   if (s > 0u) { lab[i] = 2u; cs[i] = vec4<f32>(0.0); rho[i] = rho_bg; nu[i] = nu_bg; ext[i] = 0.0; return; }
   lab[i] = 1u;

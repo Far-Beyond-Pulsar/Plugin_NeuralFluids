@@ -14,8 +14,9 @@ use helio_core::{
     BufferHandle, BufferKey, GpuCameraUniforms, PassContext, RenderPass, ResourceKey,
     SceneBufferProjection, SceneInput,
 };
+use helio_frame_api::collision::{shape, PlacedCollider};
 use helio_pass_neural_fluids::{
-    NeuralFluidsObstacleRow, NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
+    NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
     NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_HDR, NEURAL_FLUIDS_OBSTACLES,
     NEURAL_FLUIDS_VOLUMES, SIMULATED_SHAPE_KEY,
 };
@@ -190,19 +191,83 @@ fn volume(centre: Vec3, half: Vec3, key: u32, sim: NeuralFluidsSimRow) -> Neural
 }
 
 /// A sphere obstacle row of radius `radius` at `centre`.
-fn sphere(centre: Vec3, radius: f32) -> NeuralFluidsObstacleRow {
+fn sphere(centre: Vec3, radius: f32) -> PlacedCollider {
     let mut inv = [[0.0; 4]; 3];
     for i in 0..3 {
         inv[i][i] = 1.0;
         inv[i][3] = -centre[i];
     }
-    NeuralFluidsObstacleRow {
+    PlacedCollider {
         inv,
-        kind: helio_neural_fog_api::shape::SPHERE,
-        dims: [radius, 0.0, 0.0],
-        softness: 0.0,
-        strength: 1.0,
-        _pad: [0; 2],
+        centre: [centre.x, centre.y, centre.z, 0.0],
+        kind: shape::SPHERE,
+        dims: [radius, 0.0, 0.0, 0.0],
+        ..PlacedCollider::default()
+    }
+}
+
+/// What the colliders did to a solver's grid.
+struct Walls {
+    dims: [usize; 3],
+    dx: f32,
+    count: u32,
+    labels: Vec<u32>,
+    solid: Vec<u32>,
+    velocity: [Vec<f32>; 3],
+}
+
+impl Walls {
+    fn cell(&self, c: [usize; 3]) -> usize {
+        c[0] + self.dims[0] * (c[1] + self.dims[1] * c[2])
+    }
+    fn solids(&self) -> usize {
+        self.labels.iter().filter(|&&l| l == nf_solver::SOLID).count()
+    }
+    /// Every face along `axis` between a solid cell and a free one: its centre
+    /// in grid metres and its velocity.
+    fn wall_faces(&self, axis: usize) -> Vec<(Vec3, f32)> {
+        let mut size = self.dims;
+        size[axis] += 1;
+        let mut out = Vec::new();
+        for z in 0..self.dims[2] {
+            for y in 0..self.dims[1] {
+                for x in 0..self.dims[0] {
+                    let hi = [x, y, z];
+                    if hi[axis] == 0 {
+                        continue;
+                    }
+                    let mut lo = hi;
+                    lo[axis] -= 1;
+                    let solid = |c| self.labels[self.cell(c)] == nf_solver::SOLID;
+                    if solid(lo) != solid(hi) {
+                        let mut p = Vec3::new(x as f32, y as f32, z as f32) + 0.5;
+                        p[axis] -= 0.5;
+                        out.push((p * self.dx, self.velocity[axis][x + size[0] * (y + size[1] * z)]));
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// Mean velocity along `axis` over the free cells within `radius` of `p`
+    /// (grid metres).
+    fn medium(&self, axis: usize, p: Vec3, radius: f32) -> f32 {
+        let mut size = self.dims;
+        size[axis] += 1;
+        let (mut sum, mut n) = (0.0, 0);
+        for (i, &l) in self.labels.iter().enumerate() {
+            let c = [i % self.dims[0], (i / self.dims[0]) % self.dims[1], i / (self.dims[0] * self.dims[1])];
+            let x = (Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) + 0.5) * self.dx;
+            if l != nf_solver::SOLID && (x - p).length() < radius {
+                let mut hi = c;
+                hi[axis] += 1;
+                for f in [c, hi] {
+                    sum += self.velocity[axis][f[0] + size[0] * (f[1] + size[1] * f[2])];
+                    n += 1;
+                }
+            }
+        }
+        sum / n.max(1) as f32
     }
 }
 
@@ -216,6 +281,8 @@ struct Harness {
     output: wgpu::Buffer,
     rows: wgpu::Buffer,
     obstacles: Option<wgpu::Buffer>,
+    /// The obstacle rows' content generation (the join's, when it writes).
+    obstacles_generation: u64,
     time: f32,
 }
 
@@ -224,7 +291,7 @@ impl Harness {
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         rows: &[NeuralFluidsVolumeRow],
-        obstacles: &[NeuralFluidsObstacleRow],
+        obstacles: &[PlacedCollider],
     ) -> Harness {
         let eye = Vec3::new(0.0, 1.0, 4.6);
         let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 1.0, 0.0), Vec3::Y);
@@ -295,7 +362,45 @@ impl Harness {
             projection: SceneBufferProjection::empty(),
             frame: 0,
         };
-        Harness { device, queue, scene, graph, target, depth, output, rows, obstacles, time: 0.0 }
+        Harness { device, queue, scene, graph, target, depth, output, rows, obstacles, obstacles_generation: 1, time: 0.0 }
+    }
+
+    /// New obstacle rows (as many as the harness was made with), as the join
+    /// writes them: in place, a new content generation.
+    fn set_obstacles(&mut self, rows: &[PlacedCollider]) {
+        let buffer = self.obstacles.as_ref().expect("made with obstacles");
+        assert_eq!(buffer.size() as usize, std::mem::size_of_val(rows));
+        self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(rows));
+        self.obstacles_generation += 1;
+    }
+
+    /// A solver buffer of row 0 (`helio_pass_neural_fluids::sim::VolumeFields`).
+    fn read<T: bytemuck::Pod>(&self, buffer: &wgpu::Buffer) -> Vec<T> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: buffer.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
+        self.queue.submit([enc.finish()]);
+        bytemuck::pod_collect_to_vec(&map(&self.device, &staging))
+    }
+
+    /// Row 0's collider count, per-cell labels, per-cell collider record and
+    /// face velocities.
+    fn walls(&self) -> Walls {
+        let f = self.pass().simulations().fields(0).expect("a live solver");
+        let records: Vec<[f32; 4]> = self.read(f.colliders);
+        Walls {
+            dims: f.dims.map(|d| d as usize),
+            dx: f.dx,
+            count: records[0][0] as u32,
+            labels: self.read(f.labels),
+            solid: self.read(f.solid),
+            velocity: f.velocity.map(|b| self.read(b)),
+        }
     }
 
     /// One frame of `dt` seconds of the scene's clock.
@@ -315,8 +420,8 @@ impl Harness {
                 BufferHandle {
                     buffer: o.clone(),
                     epoch: 1,
-                    row_bytes: std::mem::size_of::<NeuralFluidsObstacleRow>() as u64,
-                    content_generation: 1,
+                    row_bytes: std::mem::size_of::<PlacedCollider>() as u64,
+                    content_generation: self.obstacles_generation,
                 },
             ));
         }
@@ -639,4 +744,243 @@ fn a_liquid_column_collapses_under_gravity_in_a_turned_box() {
     assert!((start.0 - 0.5).abs() < 0.05, "the column stands the box's full height at the start ({})", start.0);
     assert!(end.0 < 0.35, "the column fell along the box's own -x, the frame's down ({})", end.0);
     assert!(end.1 > start.1 + 0.1, "and spread along its own y ({} -> {})", start.1, end.1);
+}
+
+/// The box every collider test simulates: 2 m, centred a metre up.
+const CENTRE: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+
+/// A gas at rest as dense as its surroundings (nothing moves unless a
+/// collider moves it), filled over the whole box.
+fn still_gas() -> NeuralFluidsSimRow {
+    NeuralFluidsSimRow {
+        medium: [1.2, 0.0, 0.0, 0.0],
+        emitter: [0.0; 4],
+        emitter_velocity: [0.0; 4],
+        domain: [1.0, 0.0, 0.0, 0.0],
+    }
+}
+
+fn settle(h: &Harness) {
+    let _ = h.device.poll(wgpu::PollType::wait_indefinitely());
+}
+
+#[test]
+fn a_sphere_displaces_the_gas_and_its_removal_frees_the_cells() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let ball = sphere(Vec3::new(0.0, 1.1, 0.0), 0.35);
+    let rows = [volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, gas(0.4, -0.7))];
+    let mut h = Harness::new(device, queue, &rows, &[ball]);
+    h.warm_up();
+    for _ in 0..120 {
+        h.frame(1.0 / 60.0);
+    }
+    settle(&h);
+    h.save_png("gas_sphere_collider");
+    let band = h.band();
+    let inside = mean_in_ball(&band, Vec3::new(0.5, 0.55, 0.5), 0.13);
+    let below = mean_in_ball(&band, Vec3::new(0.5, 0.3, 0.5), 0.06);
+    let walls = h.walls();
+    let expected = 4.0 / 3.0 * std::f32::consts::PI * 0.35f32.powi(3) / walls.dx.powi(3);
+    println!("sphere in a plume: density inside {inside:.4}, below {below:.3}; {} solid cells (volume {expected:.0})", walls.solids());
+    assert_eq!(walls.count, 1);
+    assert!((walls.solids() as f32 / expected - 1.0).abs() < 0.05);
+    assert!(inside < 1e-3 && below > 0.1, "{inside} {below}");
+    // Nothing changed since the first step: one gather served every step.
+    assert_eq!(h.pass().simulations().fields(0).unwrap().gathers, 1, "a still scene gathers once");
+
+    h.set_obstacles(&[PlacedCollider::default()]);
+    h.frame(1.0 / 60.0);
+    settle(&h);
+    let walls = h.walls();
+    assert_eq!((walls.count, walls.solids()), (0, 0), "the removed row's cells are free");
+    assert_eq!(h.pass().simulations().fields(0).unwrap().gathers, 2);
+    // Free cells take the gas in again.
+    for _ in 0..60 {
+        h.frame(1.0 / 60.0);
+    }
+    settle(&h);
+    let refilled = mean_in_ball(&h.band(), Vec3::new(0.5, 0.55, 0.5), 0.13);
+    println!("after its removal the ball's place holds {refilled:.3}");
+    assert!(refilled > 0.05, "{refilled}");
+}
+
+/// The wall velocity is the row's, which is what the centre moved per second
+/// (what the solvers used before the rows carried a velocity), and the medium
+/// goes with it.
+#[test]
+fn a_moving_sphere_pushes_the_medium_at_its_own_velocity() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let velocity = Vec3::new(0.9, 0.0, 0.0);
+    let dt = 1.0 / 60.0;
+    let at = |k: usize| {
+        let mut c = sphere(Vec3::new(-0.4, 1.0, 0.0) + velocity * (k as f32 * dt), 0.25);
+        c.linear_velocity = [velocity.x, velocity.y, velocity.z, 0.0];
+        c
+    };
+    let rows = [volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, still_gas())];
+    let mut h = Harness::new(device, queue, &rows, &[at(0)]);
+    h.warm_up();
+    let frames = 30;
+    for k in 1..=frames {
+        h.set_obstacles(&[at(k)]);
+        h.frame(dt);
+    }
+    settle(&h);
+    h.save_png("gas_moving_collider");
+    let walls = h.walls();
+    let (now, last) = (Vec3::from_slice(&at(frames).centre), Vec3::from_slice(&at(frames - 1).centre));
+    let centre_delta = (now - last) / dt;
+    let faces = walls.wall_faces(0);
+    let worst = faces.iter().map(|(_, v)| (v - centre_delta.x).abs()).fold(0.0, f32::max);
+    // Grid metres: the box's low corner is (-1, 0, -1).
+    let c = now - Vec3::new(-1.0, 0.0, -1.0);
+    let ahead = walls.medium(0, c + Vec3::new(0.33, 0.0, 0.0), 0.08);
+    let behind = walls.medium(0, c - Vec3::new(0.33, 0.0, 0.0), 0.08);
+    println!("moving sphere: {} x faces, worst difference from the centre delta's {:.3} m/s: {worst:.2e}; medium ahead {ahead:.3}, behind {behind:.3}", faces.len(), centre_delta.x);
+    assert!(faces.len() > 50 && worst < 1e-3, "{worst}");
+    assert!(ahead > 0.3 && behind > 0.2, "the medium is pushed ahead and drawn in behind ({ahead}, {behind})");
+    let gathers = h.pass().simulations().fields(0).unwrap().gathers;
+    assert!(gathers <= frames as u64 + 1, "at most one gather per changed frame ({gathers})");
+}
+
+/// A capsule spinning about a frame axis inside a box turned a quarter turn:
+/// the walls carry ω × r in the box's own axes, and the medium turns with it.
+#[test]
+fn a_spinning_capsule_drags_the_medium_in_a_turned_box() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let omega = Vec3::new(0.0, 0.0, 2.0);
+    // Along the frame's x, spinning about its z: the +x end moves up.
+    let mut capsule = sphere(CENTRE, 0.12);
+    capsule.kind = shape::CAPSULE;
+    capsule.axis = helio_frame_api::collision::axis::X;
+    capsule.dims = [0.12, 1.0, 0.0, 0.0];
+    capsule.angular_velocity = [omega.x, omega.y, omega.z, 0.0];
+    // The box's own axes in the frame: x is the frame's y, y its -x.
+    let axes = [Vec3::Y, -Vec3::X, Vec3::Z];
+    let mut row = volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, still_gas());
+    for (i, a) in axes.iter().enumerate() {
+        row.inv[i] = [a.x, a.y, a.z, -a.dot(CENTRE)];
+    }
+    let grid = |v: Vec3| Vec3::new(axes[0].dot(v), axes[1].dot(v), axes[2].dot(v));
+    let mut h = Harness::new(device, queue, &[row], &[capsule]);
+    h.warm_up();
+    for _ in 0..4 {
+        h.frame(1.0 / 60.0);
+    }
+    settle(&h);
+    let walls = h.walls();
+    let (w, c) = (grid(omega), Vec3::ONE);
+    let mut worst = 0.0f32;
+    let mut largest = 0.0f32;
+    for axis in 0..3 {
+        for (p, v) in walls.wall_faces(axis) {
+            let want = w.cross(p - c)[axis];
+            worst = worst.max((v - want).abs());
+            largest = largest.max(want.abs());
+        }
+    }
+    // The frame's up is the box's own x; the frame's +x end is at its own -y.
+    let end = grid(Vec3::new(0.45, 0.0, 0.0));
+    let (right, left) = (walls.medium(0, c + end, 0.25), walls.medium(0, c - end, 0.25));
+    println!("spinning capsule in a turned box: worst |v - ω×r| {worst:.2e} (largest wall speed {largest:.2}); medium up at the +x end {right:+.3}, at the -x end {left:+.3}");
+    assert!(largest > 0.8 && worst < 1e-3, "{worst}");
+    assert!(right > 0.05 && left < -0.05, "the medium turns with the capsule ({right}, {left})");
+    assert!((right + left).abs() < 0.15 * (right - left));
+}
+
+/// Small spheres on a lattice inside the box, `n` of them.
+fn lattice(n: usize) -> Vec<PlacedCollider> {
+    (0..n)
+        .map(|i| {
+            let p = Vec3::new((i % 8) as f32, ((i / 8) % 8) as f32, (i / 64) as f32);
+            sphere(Vec3::new(-0.875, 0.125, -0.875) + p * Vec3::new(0.25, 0.25, 0.25), 0.07)
+        })
+        .collect()
+}
+
+/// More rows than the old 16 all act; past the table's capacity the first
+/// rows win; the rows outside the box take no place.
+#[test]
+fn every_collider_in_the_box_acts_up_to_the_capacity_in_row_order() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let capacity = helio_pass_neural_fluids::sim::SIM_COLLIDERS as usize;
+    for n in [40usize, 300] {
+        let inside = lattice(n);
+        // An outside row before each inside one, so the kept rows are spread
+        // over several passes of the gather's workgroup.
+        let mut rows = Vec::new();
+        for c in &inside {
+            rows.push(sphere(Vec3::new(50.0, 0.0, 0.0), 1.0));
+            rows.push(*c);
+        }
+        let volumes = [volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, still_gas())];
+        let mut h = Harness::new(device.clone(), queue.clone(), &volumes, &rows);
+        h.warm_up();
+        h.frame(1.0 / 60.0);
+        settle(&h);
+        let walls = h.walls();
+        let kept = n.min(capacity);
+        for (i, c) in inside.iter().enumerate() {
+            let p = (Vec3::from_slice(&c.centre) - Vec3::new(-1.0, 0.0, -1.0)) / walls.dx;
+            let id = walls.solid[walls.cell([p.x as usize, p.y as usize, p.z as usize])];
+            let want = if i < kept { i as u32 + 1 } else { 0 };
+            assert_eq!(id, want, "{n} colliders: the cell at collider {i}'s centre");
+        }
+        println!("{n} colliders in the box ({} rows): {} kept, {} solid cells", rows.len(), walls.count, walls.solids());
+        assert_eq!(walls.count as usize, kept);
+    }
+}
+
+/// A collider outside the box changes nothing, bit for bit; and two runs of
+/// the same moving scene are identical.
+#[test]
+fn a_collider_outside_adds_nothing_and_runs_are_identical() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let volumes = [volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, gas(0.4, -0.6))];
+    let run = |rows: &dyn Fn(usize) -> Vec<PlacedCollider>| {
+        let mut h = Harness::new(device.clone(), queue.clone(), &volumes, &rows(0));
+        h.warm_up();
+        for k in 1..=20 {
+            if !rows(k).is_empty() {
+                h.set_obstacles(&rows(k));
+            }
+            h.frame(1.0 / 60.0);
+        }
+        settle(&h);
+        (h.walls(), h.band())
+    };
+    let (none, none_band) = run(&|_| Vec::new());
+    let (far, far_band) = run(&|k| vec![sphere(Vec3::new(3.0 + k as f32 * 0.01, 1.0, 0.0), 0.5)]);
+    assert_eq!((none.count, far.count, far.solids()), (0, 0, 0));
+    assert!(none.velocity == far.velocity && none_band == far_band, "a collider outside the box adds nothing");
+    let moving = |k: usize| {
+        (0..20)
+            .map(|i| {
+                let a = i as f32 * 0.7 + k as f32 * 0.02;
+                let mut c = sphere(CENTRE + Vec3::new(a.cos(), (i as f32 * 0.31).sin(), a.sin()) * 0.6, 0.1);
+                c.linear_velocity = [-a.sin() * 0.72, 0.0, a.cos() * 0.72, 0.0];
+                c
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, a_band) = run(&moving);
+    let (b, b_band) = run(&moving);
+    println!("20 moving colliders, two runs: {} solid cells each", a.solids());
+    assert_eq!(a.count, 20);
+    assert!(a.labels == b.labels && a.solid == b.solid && a.velocity == b.velocity && a_band == b_band, "two runs are identical");
 }

@@ -97,6 +97,8 @@ pub struct LiquidConfig {
     pub extrapolation_layers: u32,
     /// particles stay this many cells away from a collider surface
     pub collider_margin: f32,
+    /// colliders the system's table holds (rounded up to a multiple of 32; more are dropped, in order)
+    pub max_colliders: u32,
     /// Coulomb friction of colliders and walls (0 = free slip)
     pub friction: f32,
     pub max_speed: f32,
@@ -128,6 +130,7 @@ impl LiquidConfig {
             density_threshold: 1.25,
             extrapolation_layers: 3,
             collider_margin: 0.6,
+            max_colliders: nf_solver::DEFAULT_MAX_COLLIDERS,
             friction: 0.0,
             max_speed: 40.0,
             seed: 1,

@@ -11,15 +11,13 @@
 use crate::config::*;
 use crate::kernels::*;
 use nf_core::{AsyncWord, Encoder, Gpu};
-use nf_solver::{MacBuffers, Projection};
+use nf_solver::{ColliderTable, MacBuffers, Projection};
 use std::sync::Arc;
 use wgpu::Buffer;
 
-pub const MAX_COLL: usize = 16;
 const MAX_EMIT: usize = 16;
 const MAX_SUB: usize = 8;
-/// Steps one submission may hold: each step's sub-step collider poses have their own block of the collider
-/// table, so kinematic colliders move correctly across the steps of one submission.
+/// Steps one submission may hold (the host's fixed steps of one frame).
 pub const MAX_STEPS_PER_SUBMIT: usize = 8;
 
 #[derive(Clone, Debug, Default)]
@@ -73,16 +71,18 @@ pub struct LiquidSystem {
     /// normalised particle density per cell (1 = the seeded density), `f32` per cell
     pub cn: Buffer,
     push: Buffer,
-    colls: Buffer,
+    /// the colliders and their tile mask (`nf_solver::ColliderTable`)
+    colliders: ColliderTable,
+    /// particle slots appended since the last step, to drop where they start inside a collider
+    fresh: Option<(u32, u32)>,
     emits: Buffer,
     sp: Buffer,
     maxs: Buffer,
     speed: AsyncWord,
     rng: u64,
-    /// steps recorded since `begin_submit` (each gets its own collider block)
+    /// steps recorded since `begin_submit`
     in_submit: usize,
-    /// reused per step: collider poses, emitter table, spawns of a sub-step
-    scratch_colls: Vec<[[f32; 4]; 4]>,
+    /// reused per step: emitter table, spawns of a sub-step
     scratch_emits: Vec<[[f32; 4]; 4]>,
     scratch_spawns: Vec<(u32, u32, u32)>,
     pub time: f32,
@@ -95,15 +95,6 @@ pub struct LiquidSystem {
 
 fn pd(d: [u32; 3]) -> Params {
     Params { d: [d[0], d[1], d[2], 0], ..Default::default() }
-}
-
-pub fn pack_collider(c: &Collider) -> [[f32; 4]; 4] {
-    let v = c.velocity;
-    match c.shape {
-        Shape::Sphere { center: c, radius } => [[0.0, radius, 0.0, 0.0], [c[0], c[1], c[2], 0.0], [0.0; 4], [v[0], v[1], v[2], 0.0]],
-        Shape::Box { center: c, half: h } => [[1.0, 0.0, 0.0, 0.0], [c[0], c[1], c[2], 0.0], [h[0], h[1], h[2], 0.0], [v[0], v[1], v[2], 0.0]],
-        Shape::Capsule { a, b, radius } => [[2.0, radius, 0.0, 0.0], [a[0], a[1], a[2], 0.0], [b[0], b[1], b[2], 0.0], [v[0], v[1], v[2], 0.0]],
-    }
 }
 
 fn pack_emitter(e: &LiquidEmitter) -> [[f32; 4]; 4] {
@@ -182,7 +173,7 @@ impl LiquidSystem {
     /// A liquid recording with already compiled kernels: the solver's (the projection) and the liquid's.
     pub fn with_pipes(gpu: &Arc<Gpu>, solver: &Arc<nf_solver::kernels::Pipes>, pipes: &Arc<Pipes>, cfg: LiquidConfig) -> LiquidSystem {
         assert!(!cfg.species.is_empty() && cfg.species.len() <= 4, "1..=4 species");
-        assert!(cfg.colliders.len() <= MAX_COLL && cfg.emitters.len() <= MAX_EMIT);
+        assert!(cfg.emitters.len() <= MAX_EMIT);
         let nsub_max = match cfg.substeps {
             Substeps::Fixed(n) => n as usize,
             Substeps::Adaptive { max, .. } => max as usize,
@@ -215,6 +206,8 @@ impl LiquidSystem {
         gpu.upload(&sp_buf, &sp);
         let emit_acc = vec![0.0; cfg.emitters.len()];
         let rng = cfg.seed;
+        let mut colliders = ColliderTable::new(gpu, solver, dims, cfg.dx, cfg.max_colliders);
+        colliders.upload(&cfg.colliders);
         LiquidSystem {
             gpu: gpu.clone(),
             ctx: Ctx::new(gpu, pipes),
@@ -249,14 +242,14 @@ impl LiquidSystem {
             nu: s("nu", n),
             cn: s("cn", n),
             push: s("push", 4 * n),
-            colls: gpu.storage("liquid colliders", (MAX_COLL * MAX_SUB * MAX_STEPS_PER_SUBMIT * 64) as u64),
+            colliders,
+            fresh: None,
             emits: gpu.storage("liquid emitters", (MAX_EMIT * 64) as u64),
             sp: sp_buf,
             maxs: gpu.storage("liquid maxspeed", 4),
             speed: AsyncWord::new(&gpu.device, "liquid speed readback"),
             rng,
             in_submit: 0,
-            scratch_colls: Vec::with_capacity(MAX_COLL * MAX_SUB),
             scratch_emits: Vec::with_capacity(MAX_EMIT),
             scratch_spawns: Vec::with_capacity(MAX_EMIT),
             g,
@@ -303,17 +296,30 @@ impl LiquidSystem {
         self.gpu.queue.write_buffer(&self.pos, off, bytemuck::cast_slice(ps));
         let v = vec![[velocity[0], velocity[1], velocity[2], 0.0f32]; ps.len()];
         self.gpu.queue.write_buffer(&self.vel, off, bytemuck::cast_slice(&v));
+        let start = self.fresh.map_or(self.slots, |(s, _)| s);
         self.slots += ps.len() as u32;
+        self.fresh = Some((start, self.slots));
         self.head = self.slots % self.capacity;
         ps.len()
     }
 
     // ---------------------------------------------------------------- scene changes
 
-    /// Replace the colliders (at most [`MAX_COLL`]; more are dropped). Applies from the next recorded step.
+    /// Replace the colliders (at most `cfg.max_colliders`; more are dropped, in order). Applies from the next
+    /// recorded step. A host that writes the colliders on the GPU uses [`LiquidSystem::colliders`] instead.
     pub fn set_colliders(&mut self, colliders: &[Collider]) {
         self.cfg.colliders.clear();
-        self.cfg.colliders.extend_from_slice(&colliders[..colliders.len().min(MAX_COLL)]);
+        self.cfg.colliders.extend_from_slice(&colliders[..colliders.len().min(self.colliders.capacity() as usize)]);
+        self.colliders.upload(&self.cfg.colliders);
+    }
+    /// The collider table: a host that writes the records on the GPU (the frame's colliders, mapped into this
+    /// grid) records into [`ColliderTable::buffer`] and calls [`ColliderTable::written_on_gpu`].
+    pub fn colliders(&mut self) -> &mut ColliderTable {
+        &mut self.colliders
+    }
+    /// The collider table (read access: its buffer, capacity).
+    pub fn collider_table(&self) -> &ColliderTable {
+        &self.colliders
     }
     /// Change the gravity (metres per second squared, in the grid's axes).
     pub fn set_gravity(&mut self, g: [f32; 3]) {
@@ -372,6 +378,13 @@ impl LiquidSystem {
         self.proj.begin_submit();
         self.speed.after_submit();
         self.in_submit = 0;
+        self.colliders.begin_submit();
+        // CPU colliders: what `cfg` holds now (a scene may have changed them); uploaded only when different
+        if self.colliders.from_cpu() {
+            let colliders = std::mem::take(&mut self.cfg.colliders);
+            self.colliders.upload(&colliders);
+            self.cfg.colliders = colliders;
+        }
     }
 
     /// Record one step of `dt` seconds into `enc`, after whatever this submission holds (see
@@ -382,13 +395,17 @@ impl LiquidSystem {
         let nsub = self.substep_count(dt);
         self.last_substeps = nsub;
         let dts = dt / nsub as f32;
-        let block = self.in_submit * MAX_SUB;
-        self.upload_scene(nsub, dts, block);
+        self.upload_emitters();
         enc.clear_buffer(&self.maxs, 0, None);
         let mut spawns = std::mem::take(&mut self.scratch_spawns);
         for s in 0..nsub {
             self.plan_spawns(dts, self.time + s as f32 * dts, &mut spawns);
-            self.encode_substep(enc, dts, block as u32 + s, &spawns);
+            // kinematic motion of the last sub-step, then the tile mask, when either changed
+            let margin = self.collider_query_margin();
+            self.colliders.encode_prepare(enc, margin);
+            self.encode_cull_fresh(enc);
+            self.encode_substep(enc, dts, &spawns);
+            self.colliders.advance(dts);
         }
         self.scratch_spawns = spawns;
         if matches!(self.cfg.substeps, Substeps::Adaptive { .. }) {
@@ -416,22 +433,33 @@ impl LiquidSystem {
         self.speed.after_submit();
     }
 
-    /// Collider poses of every sub-step of one step (into the step's block `block`) and the emitter table.
-    fn upload_scene(&mut self, nsub: u32, dts: f32, block: usize) {
-        let cs = &mut self.scratch_colls;
-        cs.clear();
-        cs.resize(MAX_COLL * nsub as usize, [[0.0f32; 4]; 4]);
-        for s in 0..nsub as usize {
-            for (k, c) in self.cfg.colliders.iter().enumerate() {
-                let mut c2 = *c;
-                if c2.kinematic {
-                    let t = dts * s as f32;
-                    c2.translate([c2.velocity[0] * t, c2.velocity[1] * t, c2.velocity[2] * t]);
-                }
-                cs[s * MAX_COLL + k] = pack_collider(&c2);
-            }
+    /// How far from its tile a collider query reaches: the particle margin, the solid-cell push (0.95 cells) and
+    /// the gradient's half step (0.25 cells), with room to spare.
+    fn collider_query_margin(&self) -> f32 {
+        (self.cfg.collider_margin.max(0.95) + 0.5) * self.cfg.dx
+    }
+
+    /// Particles appended since the last step that start within the collider margin of a collider are dropped
+    /// (one dispatch over the appended slots, once).
+    fn encode_cull_fresh<E: Encoder + ?Sized>(&mut self, enc: &mut E) {
+        let Some((start, end)) = self.fresh.take() else { return };
+        if end <= start {
+            return;
         }
-        self.gpu.queue.write_buffer(&self.colls, (block * MAX_COLL * 64) as u64, bytemuck::cast_slice(cs));
+        let dims = self.cfg.dims;
+        let dx = self.cfg.dx;
+        let mut rec = Rec::new(&mut self.ctx, enc);
+        let p = Params {
+            d: [dims[0], dims[1], dims[2], 0],
+            a: [start, end, 0, 0],
+            f: [dx, 1.0 / dx, 0.0, 0.0],
+            g: [self.cfg.collider_margin * dx, 0.0, 0.0, 0.0],
+        };
+        rec.dispatch("cull_fill", &[&self.pos, &self.vel, self.colliders.buffer(), self.colliders.mask_buffer()], p, pgroups(end - start));
+    }
+
+    /// The emitter table.
+    fn upload_emitters(&mut self) {
         let es = &mut self.scratch_emits;
         es.clear();
         es.extend(self.cfg.emitters.iter().map(pack_emitter));
@@ -460,17 +488,12 @@ impl LiquidSystem {
         }
     }
 
-    /// (collider count, offset of pose block `s` in the collider table)
-    fn coll_params(&self, s: u32) -> (u32, u32) {
-        (self.cfg.colliders.len() as u32, s * MAX_COLL as u32)
-    }
-
-    fn encode_substep<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, s: u32, spawns: &[(u32, u32, u32)]) {
+    fn encode_substep<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, spawns: &[(u32, u32, u32)]) {
         self.encode_p2g(enc, dt, spawns);
-        self.encode_grid(enc, dt, s);
+        self.encode_grid(enc, dt);
         self.encode_visc(enc, dt);
         self.proj.record(enc, &self.g).expect("projection");
-        self.encode_g2p(enc, dt, s);
+        self.encode_g2p(enc, dt);
     }
 
     fn encode_p2g<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, spawns: &[(u32, u32, u32)]) {
@@ -496,10 +519,10 @@ impl LiquidSystem {
         );
     }
 
-    fn encode_grid<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, s: u32) {
+    fn encode_grid<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32) {
         let dims = self.cfg.dims;
         let dx = self.cfg.dx;
-        let (nc, coff) = self.coll_params(s);
+        let (colls, cmask) = (self.colliders.buffer(), self.colliders.mask_buffer());
         let node = groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]);
         let cell = groups3(dims);
         let mut rec = Rec::new(&mut self.ctx, enc);
@@ -513,8 +536,8 @@ impl LiquidSystem {
         let ppc = self.cfg.particles_per_cell as f32;
         rec.dispatch(
             "cells",
-            &[&self.occ, &self.dens, &self.colls, &self.g.label, &self.g.solid, &self.rho, &self.nu, &self.cn, &self.sp],
-            base([0, nc, coff, 0], [dx, 1.0 / dx, ppc, self.cfg.rho_ref()]),
+            &[&self.occ, &self.dens, colls, &self.g.label, &self.g.solid, &self.rho, &self.nu, &self.cn, &self.sp, cmask],
+            base([0; 4], [dx, 1.0 / dx, ppc, self.cfg.rho_ref()]),
             cell,
         );
         if self.cfg.density_correction > 0.0 {
@@ -528,12 +551,12 @@ impl LiquidSystem {
                 node,
             );
         }
-        let mut p = base([self.cfg.boundaries.mask(), nc, coff, 0], [dx, 1.0 / dx, dt, self.cfg.rho_ref()]);
+        let mut p = base([self.cfg.boundaries.mask(), 0, 0, 0], [dx, 1.0 / dx, dt, self.cfg.rho_ref()]);
         p.g = [self.cfg.gravity[0], self.cfg.gravity[1], self.cfg.gravity[2], 0.0];
         rec.dispatch(
             "faces",
             &[
-                &self.g.label, &self.g.solid, &self.rho, &self.colls, &self.g.u, &self.g.v, &self.g.w, &self.uo, &self.vo, &self.wo,
+                &self.g.label, &self.g.solid, &self.rho, colls, &self.g.u, &self.g.v, &self.g.w, &self.uo, &self.vo, &self.wo,
                 &self.g.bx, &self.g.by, &self.g.bz,
             ],
             p,
@@ -575,20 +598,19 @@ impl LiquidSystem {
         }
     }
 
-    fn encode_g2p<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, s: u32) {
+    fn encode_g2p<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32) {
         let dims = self.cfg.dims;
         let dx = self.cfg.dx;
-        let (nc, coff) = self.coll_params(s);
         let mut rec = Rec::new(&mut self.ctx, enc);
         let p = Params {
             d: [dims[0], dims[1], dims[2], 0],
-            a: [self.slots, nc, coff, self.cfg.boundaries.mask()],
+            a: [self.slots, 0, 0, self.cfg.boundaries.mask()],
             f: [dx, 1.0 / dx, self.cfg.flip_ratio, dt],
             g: [self.cfg.collider_margin * dx, self.cfg.friction, self.cfg.max_speed, self.cfg.density_correction * dx],
         };
         rec.dispatch(
             "g2p",
-            &[&self.pos, &self.vel, &self.g.u, &self.g.v, &self.g.w, &self.uo, &self.vo, &self.wo, &self.push, &self.g.label, &self.colls, &self.maxs],
+            &[&self.pos, &self.vel, &self.g.u, &self.g.v, &self.g.w, &self.uo, &self.vo, &self.wo, &self.push, &self.g.label, self.colliders.buffer(), &self.maxs, self.colliders.mask_buffer()],
             p,
             pgroups(self.slots),
         );
@@ -647,18 +669,21 @@ impl LiquidSystem {
     fn stage(&mut self, enc: &mut wgpu::CommandEncoder, dt: f32, st: u8) {
         match st {
             0 => self.encode_p2g(enc, dt, &[]),
-            1 => self.encode_grid(enc, dt, 0),
+            1 => self.encode_grid(enc, dt),
             2 => self.encode_visc(enc, dt),
             3 => self.proj.record(enc, &self.g).expect("projection"),
-            _ => self.encode_g2p(enc, dt, 0),
+            _ => self.encode_g2p(enc, dt),
         }
     }
 
     /// One stage as its own submission.
     fn submit_stage(&mut self, dt: f32, st: u8, timer: Option<&mut nf_core::GpuTimer>) {
         self.ctx.reset();
+        self.colliders.begin_submit();
         self.proj.begin_submit();
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let margin = self.collider_query_margin();
+        self.colliders.encode_prepare(&mut enc, margin);
         match timer {
             Some(t) => {
                 t.mark(&mut enc);
@@ -676,7 +701,7 @@ impl LiquidSystem {
     /// the median of 5 such measurements). Includes submit overhead; the GPU may be shared. Emitters are not run.
     pub fn time_stages(&mut self, dt: f32, reps: u32) -> StageTimes {
         use std::time::Instant;
-        self.upload_scene(1, dt, 0);
+        self.upload_emitters();
         let mut out = StageTimes { particles: self.slots, ..Default::default() };
         let mut total = 0.0;
         for st in 0u8..5 {
@@ -709,7 +734,7 @@ impl LiquidSystem {
     /// median of the samples. Emitters are not run; the state is not advanced by the stages (they re-run on it).
     /// Returns (p2g, grid, viscosity, projection, g2p) in ms; zeros without timestamp support.
     pub fn time_stages_gpu(&mut self, dt: f32, reps: u32) -> StageTimes {
-        self.upload_scene(1, dt, 0);
+        self.upload_emitters();
         let mut timer = nf_core::GpuTimer::new(&self.gpu, 2);
         let mut out = StageTimes { particles: self.slots, ..Default::default() };
         let mut total = 0.0;

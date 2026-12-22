@@ -157,11 +157,63 @@ box's axes, and `emitter_rate` (0 – 100, for a gas). A liquid's emitter is a s
 
 ### Colliders
 
-The physics plugin's colliders flagged as fluid obstacles (a flag on the Collider component) are walls to both solvers:
-physics derives one obstacle source row per flagged collider, this plugin's row join places each at its owner's
-transform, and each solver takes the 16 that reach its box, as spheres, boxes (the box around a turned box) and capsules
-(cylinders and cones as the capsule around them), moving with their owner (the wall's velocity is how far it moved).
-Mesh and convex-hull colliders have no compact shape and are no walls.
+The physics plugin's colliders with **Affects Fluids** on (the Collider component's Effects) are walls to both solvers:
+they reach this plugin through the frame's collision sources (see "Collision sources" below); this plugin's row join
+places each at its owner's transform, and each solver takes the ones that reach its box (up to 256), as spheres, boxes
+(turned boxes stay turned) and capsules (a cylinder or cone is the capsule inside it). They carry their body's linear and
+angular velocity, so a spinning collider drags the medium round. Mesh and convex-hull colliders have no compact shape and
+are no walls.
+
+### Collision sources
+
+Colliders reach fluids through one kind-agnostic contract, `helio_frame_api::collision` (the frame owns it; see
+`.agents/COLLISION_SOURCES.md` in Pulsar-Native). A producer (physics) writes one 80-byte `CollisionSourceRow` per
+collider under `collision_sources`: an effects mask, layer bits, a shape kind (box, sphere, capsule, cylinder, cone), its
+axis, its centre offset in the owner's space, its dimensions, and the body's linear and angular velocity while it moves.
+This plugin builds `collision::table(.., effects::FLUIDS, MAX_OBSTACLES)` in its row join: the frame's placement places
+the rows flagged for fluids (or for every effect) at their owners into `PlacedCollider` rows (`neural_fluids_obstacles`),
+up to 1024 of them. Without a producer the source buffer is absent and nothing is placed.
+
+From there everything stays on the GPU; no collider row is read back:
+
+1. **Gather** (`feature/shaders/neural_fluids_colliders.wgsl`, one workgroup per volume): each placed row is mapped into
+   the volume's grid (its own axes, metres from its low corner), dropped when it does not reach the grid, and written in
+   row order into the solver's collider table with both velocities. It includes the frame's snippet for the rows and the
+   solver's (`nf_solver::kernels::COLLIDER_WGSL`) for the records: one definition of each.
+2. **Tile mask** (`coll_mask.wgsl`): per 8^3 cells, one bit per collider that reaches them. The gather sizes this dispatch,
+   so a volume no collider reaches runs none.
+3. The solvers' kernels (solid cells, wall faces, particles) test only the colliders of their tile. A wall face takes the
+   normal component of `linear + angular x (face - centre)`.
+
+Both run on a frame that steps, and only when the placed rows or the volume rows have a new version (or the solver is new).
+The placed rows get a new version whenever any object's transform changes, so in a scene where unrelated objects move the
+gather runs too; it then rewrites the same table. A moving or spinning body changes its own transform, which is what keeps
+the gather running while a collider moves, with no velocity read on the CPU.
+
+**Capacity.** A volume holds 256 colliders (`sim::SIM_COLLIDERS`), scene-wide 1024 are placed (`MAX_OBSTACLES`). Past either,
+the first rows win, in row order: the choice does not depend on timing or on the camera, but a row past the limit is no wall
+even when it is nearer. 256 records are 32 KB per volume, plus at most 32 bytes of mask per 8^3 cells (128 KB at 128 cubed);
+the kernels' cost follows the colliders near each tile, not the capacity.
+
+**Cost**, against the CPU mapping this replaced (128 cubed gas, static spheres of 4 cells radius, RTX 4090 shared with other
+work at 92-99 % utilisation; old and new interleaved over 160 rounds, order alternating, medians):
+
+| colliders | GPU: gather + mask | GPU: cells + faces, old | GPU: cells + faces, new | CPU: record a step, old | CPU: new, rows changed | CPU: new, unchanged |
+|---|---|---|---|---|---|---|
+| 1 | 0.013 + 0.011 ms | 0.323 ms | 0.305 ms | 87 us | 57 us | 44 us |
+| 16 | 0.013 + 0.016 ms | 0.317 ms | 0.304 ms | 92 us | 54 us | 45 us |
+| 64 | 0.013 + 0.022 ms | 0.307 ms (16 act) | 0.330 ms | 88 us | 53 us | 45 us |
+| 256 | 0.015 + 0.029 ms | 0.331 ms (16 act, 10th percentile) | 0.317 ms | 94 us | 53 us | 44 us |
+
+- On the GPU the new path is **not cheaper**: a frame whose rows changed costs 0.02-0.04 ms more than the old one, which did
+  that work on the CPU. A frame whose rows did not change costs the same as before within the noise. What it buys is every
+  collider acting instead of the first 16, their real velocities, and walls that are not frames late.
+- On the CPU it saves about 35 us per volume on a frame whose rows changed. The old path's row readback (a copy and a
+  map) is not in its number.
+- The gather was timed as its own dispatch in a bench, not inside a full editor frame.
+
+**A moving volume.** A collider's velocity is its body's, in the world. When the volume itself moves past a collider that
+stands still, the solver sees the wall's new place but not a wall velocity.
 
 ## Settings
 
@@ -332,7 +384,8 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - At most 8 distinct preset or file shapes are drawn at once, and at most 8 simulated or liquid volumes.
 - Liquids: no surface tension, no air entrainment or bubbles, FLIP not APIC; thin sheets and droplets are blobby at
   1-2.5 cm cells. The solver's full list is in [`sim/README.md`](sim/README.md#limitations-and-not-done).
-- Colliders: spheres, boxes and capsules only, 16 per volume.
+- Colliders: spheres, boxes and capsules only, 256 per volume and 1024 in the scene (first rows win). A volume that moves
+  past a resting collider gets no wall velocity from it.
 
 ## Troubleshooting
 
@@ -374,13 +427,10 @@ the shader and `weights.rs` with them.
 
 ## Future work
 
-- A dedicated obstacle flag and a `pulsar.neural_fluids` api crate, so fluids owns its obstacle contract instead of
-  reading another plugin's api crate's source rows (a physics change included).
 - High-fi water: a surface treatment over the liquid's particles (the water plugin's surface seam), and spray from the
   break's impacts.
 - More than one authored species per volume (the solver holds four) and their colours in the band.
-- Oriented boxes as colliders (the solver's boxes are axis-aligned in the volume's grid; a turned box is taken as the box
-  around it).
+- The volume's own velocity in the walls' (a box carried past resting colliders).
 - The learned projection (`ProjectionKind::Neural`) in the engine: it needs `nf_neural`, which the engine build leaves out.
 - A faster liquid transfer (sorted-particle P2G); the liquid is the slowest part of the loop at 4.5 M particles.
 - A dedicated plugin icon.
@@ -412,8 +462,11 @@ How `sim/` runs inside the pass (`feature/src/sim.rs`):
    when a volume first simulates; the liquid's when one is first a liquid. A device binding fewer than 14 storage
    buffers per stage simulates nothing (logged).
 
-Gravity and colliders come from the rows the pass reads back without waiting (the volume rows and the placed obstacle
-rows), mapped into each volume's grid on the CPU when either changes.
+6. **Colliders.** Gathered on the GPU from the frame's placed colliders into each solver's table ("Collision sources"
+   above).
+
+The pass still reads one buffer back, without waiting: its volume rows. The CPU decides from them which solvers exist, what
+they are built from (the box's size, the authoring) and which shapes to load, and maps gravity into each grid's axes.
 
 ## License
 

@@ -98,14 +98,23 @@ fn the_shaders_validate() {
 }
 
 #[test]
-fn the_obstacle_placement_validates() {
-    let source = helio_scene_join::placement_source(Some(&crate::scene_rows::OBSTACLE_PLACEMENT));
-    validates(&source, &[]);
+fn the_band_shader_validates() {
+    validates(include_str!("../shaders/neural_fluids_band.wgsl"), &[]);
 }
 
 #[test]
-fn the_band_shader_validates() {
-    validates(include_str!("../shaders/neural_fluids_band.wgsl"), &[]);
+fn the_collider_gather_validates_and_its_records_are_the_solvers() {
+    validates(
+        include_str!("../shaders/neural_fluids_colliders.wgsl"),
+        &crate::sim::gather_snippets(),
+    );
+    // The gather writes nf_solver's record (its snippet, not a copy): 8 vec4.
+    assert_eq!(std::mem::size_of::<nf_solver::ColliderRecord>(), 8 * 16);
+    assert_eq!(
+        nf_solver::kernels::COLLIDER_WGSL.matches(": vec4<f32>,").count(),
+        8
+    );
+    assert!(!include_str!("../shaders/neural_fluids_colliders.wgsl").contains("struct Coll "));
 }
 
 #[test]
@@ -129,11 +138,14 @@ fn the_band_params_match_the_shader() {
 }
 
 #[test]
-fn the_obstacle_row_is_what_the_join_writes() {
-    assert_eq!(std::mem::size_of::<crate::NeuralFluidsObstacleRow>(), 20 * 4);
+fn the_obstacle_rows_are_the_frames_placed_colliders() {
     assert_eq!(
-        crate::scene_rows::NEURAL_FOG_OBSTACLE_SOURCE_ROW_BYTES,
-        12 * 4
+        crate::NEURAL_FLUIDS_OBSTACLE_ROWS.name(),
+        crate::NEURAL_FLUIDS_OBSTACLES
+    );
+    assert_eq!(
+        helio_core::BufferContract::<helio_frame_api::collision::PlacedCollider>::ROW_BYTES,
+        u64::from(helio_frame_api::collision::PLACED_WORDS) * 4
     );
 }
 

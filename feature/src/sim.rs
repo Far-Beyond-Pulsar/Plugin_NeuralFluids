@@ -21,13 +21,25 @@
 //!   per-cell density (a gas's extinction, a liquid's normalised particle
 //!   density), resampled to the band's side; only on frames that stepped (or
 //!   blend, with `simulation_interpolate`, through `nf_solver::StateBlend`).
-//! - Scene: gravity and the placed colliders (`NeuralFluidsObstacleRow`, from
-//!   physics) come from the rows the pass reads back without waiting, mapped
-//!   into each volume's grid (its own axes, metres from its low corner).
+//! - Gravity: from the volume's row the pass reads back without waiting,
+//!   mapped into the grid's axes.
+//! - Colliders: on the GPU only. The frame's collision sources flagged for
+//!   fluids, placed by the plugin's table (`helio_frame_api::collision`,
+//!   `PlacedCollider`), are gathered per volume by one dispatch
+//!   (`shaders/neural_fluids_colliders.wgsl`): each row mapped into the
+//!   volume's grid (its own axes, metres from its low corner; read from the
+//!   volume's row on the GPU), culled against the grid, written in row order
+//!   into the solver's collider table (`nf_solver::ColliderTable`, at most
+//!   [`SIM_COLLIDERS`]) with its linear and angular velocity. It runs on a frame
+//!   that steps, and only when the placed rows or the volume rows changed
+//!   (their buffer versions) or the solver is new: a collider that moves
+//!   changes its row, one that stands still costs nothing. Nothing is read
+//!   back.
 
 use std::sync::{Arc, OnceLock};
 
 use glam::{Mat3, Vec3};
+use helio_core::BufferHandle;
 use helio_core::compile::Compiling;
 use helio_core::{CommandRecorder, ComputeCmds};
 use nf_core::{ComputeRecorder, Encoder, Gpu};
@@ -35,9 +47,22 @@ use nf_liquid as liquid;
 use nf_solver as solver;
 
 use crate::{
-    NeuralFluidsObstacleRow, NeuralFluidsSettings, NeuralFluidsSimRow, NeuralFluidsVolumeRow,
-    LIQUID_SHAPE_KEY, MAX_OBSTACLES, MAX_SIM_VOLUMES, SIMULATED_SHAPE_KEY,
+    NeuralFluidsSettings, NeuralFluidsSimRow, NeuralFluidsVolumeRow,
+    LIQUID_SHAPE_KEY, MAX_SIM_VOLUMES, SIMULATED_SHAPE_KEY,
 };
+
+/// Colliders one simulated volume's solver holds: the gather keeps the
+/// placed colliders that reach the volume's grid, in row order, up to this
+/// many (later ones are not walls to it). A table of 256 is 32 KB of records
+/// plus 32 bytes of tile mask per 8^3 cells (128 KB at 128^3), and a cell
+/// query visits only the colliders near its tile, so the step's cost does not
+/// grow with it (README, "Collision sources").
+pub const SIM_COLLIDERS: u32 = 256;
+
+/// The solver's collider record (`nf_solver::ColliderRecord`), included by the
+/// gather.
+pub const SOLVER_COLLIDER_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::shader::ShaderSnippet::new("//!use nf_solver_colliders", solver::kernels::COLLIDER_WGSL);
 
 /// The band texture's format (the march samples its `r`).
 pub const BAND_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -63,11 +88,86 @@ struct BandParams {
     max_value: f32,
 }
 
-/// The solver's kernels and the band's pipeline, built off the frame.
+/// `GatherParams` in `shaders/neural_fluids_colliders.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GatherParams {
+    band: u32,
+    capacity: u32,
+    tiles: u32,
+    _pad: u32,
+    size: [f32; 4],
+}
+
+/// The solver's kernels, the band's pipeline and the collider gather, built
+/// off the frame.
 struct FluidKernels {
     solver: Arc<solver::kernels::Pipes>,
     band_pipeline: wgpu::ComputePipeline,
     band_layout: wgpu::BindGroupLayout,
+    gather_pipeline: wgpu::ComputePipeline,
+    gather_layout: wgpu::BindGroupLayout,
+}
+
+/// The snippets the collider gather reads: the frame's collision contract,
+/// the volume row and the solver's record.
+pub fn gather_snippets() -> [helio_core::shader::ShaderSnippet; 3] {
+    [helio_frame_api::collision::SNIPPET, crate::VOLUME_ROW_SNIPPET, SOLVER_COLLIDER_SNIPPET]
+}
+
+fn build_gather(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    let module = helio_core::shader::module_with(
+        device,
+        "Neural Fluids Colliders",
+        helio_core::include_wgsl!("../shaders/neural_fluids_colliders.wgsl"),
+        &gather_snippets(),
+    );
+    let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Neural Fluids Colliders BGL"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            storage(1, true),
+            storage(2, true),
+            storage(3, false),
+            storage(4, false),
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Neural Fluids Colliders PL"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = helio_core::shader::create_compute_pipeline(
+        device,
+        wgpu::ComputePipelineDescriptor {
+            label: Some("Neural Fluids Colliders"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_gather"),
+            compilation_options: Default::default(),
+            cache: None,
+        },
+    );
+    (pipeline, layout)
 }
 
 fn build_fluid_kernels(device: &wgpu::Device) -> FluidKernels {
@@ -129,10 +229,13 @@ fn build_fluid_kernels(device: &wgpu::Device) -> FluidKernels {
             cache: None,
         },
     );
+    let (gather_pipeline, gather_layout) = build_gather(device);
     FluidKernels {
         solver,
         band_pipeline,
         band_layout,
+        gather_pipeline,
+        gather_layout,
     }
 }
 
@@ -249,124 +352,19 @@ impl Build {
     }
 }
 
-/// A volume's box: frame points into its grid (its own axes, metres from its
-/// low corner). A rigid map: the row's matrix scales each axis by one over
-/// the half extent and the grid scales it back.
-#[derive(Clone, Copy, Debug)]
-struct GridFrame {
-    /// Rows: the box's unit axes in the frame.
-    axes: Mat3,
-    /// The box's centre in the frame.
-    centre: Vec3,
-    half: Vec3,
-}
-
-impl GridFrame {
-    fn of(row: &NeuralFluidsVolumeRow) -> Option<GridFrame> {
-        let half = Vec3::from_slice(&row.extent[..3]);
-        let (m, t) = affine(&row.inv)?;
-        // Row i of the matrix is axis_i / half_i.
-        let axes = Mat3::from_cols(
-            m.row(0) * half.x,
-            m.row(1) * half.y,
-            m.row(2) * half.z,
-        )
-        .transpose();
-        let centre = -(m.inverse() * t);
-        Some(GridFrame { axes, centre, half })
-    }
-    fn point(&self, p: Vec3) -> Vec3 {
-        self.axes * (p - self.centre) + self.half
-    }
-    fn vector(&self, v: Vec3) -> Vec3 {
-        self.axes * v
-    }
-}
-
-/// Rows of a 3x4 affine map as a matrix and translation; `None` when singular
-/// (an unplaced, zeroed row).
-fn affine(inv: &[[f32; 4]; 3]) -> Option<(Mat3, Vec3)> {
+/// A volume's box axes in the frame (rows: its unit axes): frame directions
+/// into its grid's axes. The row's matrix is axis i over half extent i.
+fn grid_axes(row: &NeuralFluidsVolumeRow) -> Option<Mat3> {
+    let half = Vec3::from_slice(&row.extent[..3]);
     let m = Mat3::from_cols(
-        Vec3::new(inv[0][0], inv[1][0], inv[2][0]),
-        Vec3::new(inv[0][1], inv[1][1], inv[2][1]),
-        Vec3::new(inv[0][2], inv[1][2], inv[2][2]),
+        Vec3::new(row.inv[0][0], row.inv[1][0], row.inv[2][0]),
+        Vec3::new(row.inv[0][1], row.inv[1][1], row.inv[2][1]),
+        Vec3::new(row.inv[0][2], row.inv[1][2], row.inv[2][2]),
     );
     if m.determinant().abs() < 1e-12 {
         return None;
     }
-    Some((m, Vec3::new(inv[0][3], inv[1][3], inv[2][3])))
-}
-
-/// An obstacle row as a solver collider in `grid`, and its centre there (for
-/// its velocity); `None` for an unplaced row. Boxes become the box around the
-/// rotated box in the grid's axes; capsules, cylinders and cones the capsule
-/// around them (the solver's shapes are spheres, axis-aligned boxes and
-/// capsules).
-fn collider_in(grid: &GridFrame, row: &NeuralFluidsObstacleRow) -> Option<(solver::Shape, Vec3)> {
-    use helio_neural_fog_api::shape;
-    let (m, t) = affine(&row.inv)?;
-    let to_frame = m.inverse();
-    let centre_frame = to_frame * -t;
-    let centre = grid.point(centre_frame);
-    // The shape's local axes (one local unit each) in the grid.
-    let local = [0, 1, 2].map(|i| grid.vector(to_frame.col(i)));
-    let scale = local.map(Vec3::length);
-    let dims = row.dims;
-    let shape = match row.kind {
-        shape::BOX => {
-            let half: Vec3 = (0..3)
-                .map(|i| local[i].abs() * dims[i].max(0.0))
-                .fold(Vec3::ZERO, |a, b| a + b);
-            solver::Shape::Box {
-                center: centre.to_array(),
-                half: half.to_array(),
-            }
-        }
-        shape::SPHERE => solver::Shape::Sphere {
-            center: centre.to_array(),
-            radius: dims[0].max(0.0) * scale[0].max(scale[1]).max(scale[2]),
-        },
-        _ => {
-            // Round shapes run along local axis `dims[2]` (0 X, 1 Y, 2 Z).
-            let a = (dims[2].round() as usize).min(2);
-            let radius = dims[0].max(0.0)
-                * (0..3)
-                    .filter(|&i| i != a)
-                    .map(|i| scale[i])
-                    .fold(0.0f32, f32::max);
-            let mut half_len = dims[1].max(0.0) * 0.5 * scale[a];
-            if row.kind != shape::CAPSULE {
-                // A cylinder's or cone's flat ends: the capsule's caps stop there.
-                half_len = (half_len - radius).max(0.0);
-            }
-            let dir = local[a].normalize_or_zero() * half_len;
-            solver::Shape::Capsule {
-                a: (centre - dir).to_array(),
-                b: (centre + dir).to_array(),
-                radius,
-            }
-        }
-    };
-    Some((shape, centre))
-}
-
-/// Whether `shape` reaches the box `[0, size]` (grown by `margin`).
-fn reaches(shape: &solver::Shape, size: Vec3, margin: f32) -> bool {
-    let (lo, hi) = match *shape {
-        solver::Shape::Sphere { center, radius } => {
-            let c = Vec3::from(center);
-            (c - radius, c + radius)
-        }
-        solver::Shape::Box { center, half } => {
-            let (c, h) = (Vec3::from(center), Vec3::from(half));
-            (c - h, c + h)
-        }
-        solver::Shape::Capsule { a, b, radius } => {
-            let (a, b) = (Vec3::from(a), Vec3::from(b));
-            (a.min(b) - radius, a.max(b) + radius)
-        }
-    };
-    hi.cmpge(Vec3::splat(-margin)).all() && lo.cmple(size + margin).all()
+    Some(Mat3::from_cols(m.row(0) * half.x, m.row(1) * half.y, m.row(2) * half.z).transpose())
 }
 
 enum Solver {
@@ -398,16 +396,22 @@ impl Solver {
             Solver::Liquid(s) => s.encode_step(enc, dt),
         }
     }
-    fn set_scene(&mut self, gravity: [f32; 3], colliders: &[solver::Collider]) {
+    fn set_gravity(&mut self, gravity: [f32; 3]) {
         match self {
-            Solver::Gas(s) => {
-                s.set_gravity(gravity);
-                s.set_colliders(colliders);
-            }
-            Solver::Liquid(s) => {
-                s.set_gravity(gravity);
-                s.set_colliders(colliders);
-            }
+            Solver::Gas(s) => s.set_gravity(gravity),
+            Solver::Liquid(s) => s.set_gravity(gravity),
+        }
+    }
+    fn colliders(&mut self) -> &mut solver::ColliderTable {
+        match self {
+            Solver::Gas(s) => s.colliders(),
+            Solver::Liquid(s) => s.colliders(),
+        }
+    }
+    fn fields(&self) -> (&solver::MacBuffers, &solver::ColliderTable) {
+        match self {
+            Solver::Gas(s) => (&s.g, s.collider_table()),
+            Solver::Liquid(s) => (&s.g, s.collider_table()),
         }
     }
 }
@@ -432,11 +436,30 @@ struct Volume {
     group: Option<wgpu::BindGroup>,
     /// The band holds this volume's state.
     written: bool,
-    /// Each obstacle row's last centre in the grid, for its velocity.
-    centres: [Option<Vec3>; MAX_OBSTACLES as usize],
-    /// Scene time since the colliders were last mapped.
-    since_scene: f32,
-    colliders: Vec<solver::Collider>,
+    /// The collider gather's parameters (written once) and its group with
+    /// the buffers it was made for.
+    gather_params: wgpu::Buffer,
+    gather_group: Option<(wgpu::BindGroup, wgpu::Buffer, wgpu::Buffer)>,
+    /// The (volume rows, placed colliders) versions the last gather read.
+    gathered: Option<(u64, u64, Option<(u64, u64)>)>,
+    /// Gathers recorded so far.
+    gathers: u64,
+}
+
+/// A simulated volume's fields (tests, debug views).
+pub struct VolumeFields<'a> {
+    pub dims: [u32; 3],
+    pub dx: f32,
+    /// Face velocities along x, y, z (MAC grid).
+    pub velocity: [&'a wgpu::Buffer; 3],
+    /// Per cell: 0 air, 1 medium, 2 solid.
+    pub labels: &'a wgpu::Buffer,
+    /// Per cell: the collider record holding it (0 none).
+    pub solid: &'a wgpu::Buffer,
+    /// The solver's collider table (`nf_solver::ColliderRecord`s, the header first).
+    pub colliders: &'a wgpu::Buffer,
+    /// Collider gathers recorded since the solver was made.
+    pub gathers: u64,
 }
 
 /// The density texture the march reads the simulated volumes from.
@@ -463,8 +486,10 @@ pub struct Simulations {
     band: Option<Band>,
     /// A small zeroed buffer the clears bind as their field.
     empty: Option<wgpu::Buffer>,
-    /// The scene the colliders were last mapped from.
-    scene_seen: Option<(u64, u64)>,
+    /// One zero placed collider, gathered when no table is published.
+    no_colliders: Option<wgpu::Buffer>,
+    /// The volume rows' generation gravity was last mapped from.
+    rows_seen: Option<u64>,
     unsupported_logged: bool,
 }
 
@@ -497,11 +522,24 @@ impl Simulations {
         self.volumes.iter().flatten().map(|v| v.bytes).sum()
     }
 
-    /// Before the frame: match the solvers to the rows, map the scene into
-    /// them and advance their clocks by `dt` seconds of the scene's clock.
-    /// `rows` are the volume rows (by index), `obstacles` the placed obstacle
-    /// rows, each with the generation of its last readback.
-    #[allow(clippy::too_many_arguments)]
+    /// Row `index`'s solver fields, while it is live (tests, debug views).
+    pub fn fields(&self, index: usize) -> Option<VolumeFields<'_>> {
+        let v = self.volumes.get(index)?.as_ref()?;
+        let (g, colliders) = v.solver.fields();
+        Some(VolumeFields {
+            dims: v.build.dims,
+            dx: v.build.dx,
+            velocity: [&g.u, &g.v, &g.w],
+            labels: &g.label,
+            solid: &g.solid,
+            colliders: colliders.buffer(),
+            gathers: v.gathers,
+        })
+    }
+
+    /// Before the frame: match the solvers to the rows, map gravity into them
+    /// and advance their clocks by `dt` seconds of the scene's clock. `rows`
+    /// are the volume rows (by index) with the generation of their readback.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -509,8 +547,6 @@ impl Simulations {
         settings: &NeuralFluidsSettings,
         rows: &[NeuralFluidsVolumeRow],
         rows_generation: u64,
-        obstacles: &[NeuralFluidsObstacleRow],
-        obstacles_generation: u64,
         dt: f32,
     ) {
         let max = MAX_SIM_VOLUMES as usize;
@@ -581,7 +617,7 @@ impl Simulations {
             };
             let made = {
                 let _owner = helio_core::vram::scope("simulation");
-                Volume::new(device, queue, &solver_pipes, pipes.as_ref(), build, row, obstacles, settings)
+                Volume::new(device, queue, &solver_pipes, pipes.as_ref(), build, row, i as u32, settings)
             };
             let others: u64 = self.volumes.iter().flatten().map(|v| v.bytes).sum();
             if others + made.bytes > settings.sim_memory_bytes {
@@ -600,16 +636,14 @@ impl Simulations {
             self.mark_stale(i);
         }
 
-        // The scene, when either readback brought something new.
-        let scene = (rows_generation, obstacles_generation);
-        let remap = self.scene_seen != Some(scene);
-        self.scene_seen = Some(scene);
+        // Gravity, when the readback brought new rows.
+        let remap = self.rows_seen != Some(rows_generation);
+        self.rows_seen = Some(rows_generation);
         for (i, slot) in self.volumes.iter_mut().enumerate() {
             let Some(v) = slot else { continue };
-            v.since_scene += dt;
             if remap {
                 if let Some(row) = rows.get(i) {
-                    v.map_scene(row, obstacles);
+                    v.map_gravity(row);
                 }
             }
             let (due, alpha) = v.clock.advance(dt);
@@ -684,15 +718,34 @@ impl Simulations {
         });
     }
 
-    /// Record every step due this frame, then each band that changed, into
-    /// the frame's stream (before the march reads the band).
-    pub fn execute(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cmds: &mut CommandRecorder<'_>) {
+    /// Record each volume's collider gather (when its inputs changed), every
+    /// step due this frame, then each band that changed, into the frame's
+    /// stream (before the march reads the band). `rows` is the volume rows'
+    /// buffer, `colliders` the placed colliders' (absent without a producer).
+    pub fn execute(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cmds: &mut CommandRecorder<'_>,
+        rows: &BufferHandle,
+        colliders: Option<&BufferHandle>,
+    ) {
         let Some(kernels) = self.fluid.as_ref().and_then(Compiling::ready) else {
             return;
         };
         let Some(band) = self.band.as_mut() else {
             return;
         };
+        let no_colliders = self.no_colliders.get_or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Neural Fluids No Colliders"),
+                size: std::mem::size_of::<helio_frame_api::collision::PlacedCollider>() as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        });
+        let placed = colliders.map_or(&*no_colliders, |h| &h.buffer);
+        let versions = (rows.epoch, rows.content_generation, colliders.map(|h| (h.epoch, h.content_generation)));
         let side = band.side;
         for (i, slot) in self.volumes.iter_mut().enumerate() {
             let Some(v) = slot else { continue };
@@ -702,6 +755,11 @@ impl Simulations {
             v.upload_fill();
             let stepped = v.due > 0;
             if stepped {
+                // Only the steps read the colliders.
+                if v.gathered != Some(versions) {
+                    v.gather(device, cmds, kernels, &rows.buffer, placed);
+                    v.gathered = Some(versions);
+                }
                 v.solver.begin_submit();
                 let dt = v.clock.dt();
                 let mut stream = Stream(cmds);
@@ -863,7 +921,7 @@ impl Volume {
         liquid_pipes: Option<&Arc<liquid::kernels::Pipes>>,
         build: Build,
         row: &NeuralFluidsVolumeRow,
-        obstacles: &[NeuralFluidsObstacleRow],
+        index: u32,
         settings: &NeuralFluidsSettings,
     ) -> Volume {
         // Its own context, so its byte count is its own.
@@ -884,6 +942,7 @@ impl Volume {
             Kind::Gas => {
                 let preset = solver::FluidPreset::of(build.quality);
                 let mut cfg = solver::FluidConfig::new(build.dims, build.dx);
+                cfg.max_colliders = SIM_COLLIDERS;
                 cfg.projection = build.projection.unwrap_or(preset.projection);
                 cfg.quality = preset.quality;
                 cfg.substeps = build.substeps;
@@ -928,6 +987,7 @@ impl Volume {
                 let pipes = liquid_pipes.expect("the liquid's kernels are built");
                 let mut cfg = liquid::LiquidConfig::new(build.dims, build.dx)
                     .with_quality(liquid_level(build.quality));
+                cfg.max_colliders = SIM_COLLIDERS;
                 cfg.species[0].density = if sim.medium[0] > 0.0 { sim.medium[0] } else { 1000.0 };
                 cfg.species[0].viscosity = sim.medium[1].max(0.0);
                 if let Some(p) = build.projection {
@@ -954,16 +1014,9 @@ impl Volume {
                         ppc,
                     )];
                 }
-                // The colliders at the start, so the fill keeps out of them.
-                if let Some(grid) = GridFrame::of(row) {
-                    cfg.colliders = obstacles
-                        .iter()
-                        .filter_map(|o| collider_in(&grid, o))
-                        .filter(|(s, _)| reaches(s, size, build.dx))
-                        .take(liquid::MAX_COLL)
-                        .map(|(shape, _)| solver::Collider::fixed(shape))
-                        .collect();
-                }
+                // The fill ignores the colliders: the solver drops the
+                // particles that start inside one on the GPU, against the
+                // gathered table, before its first step.
                 let seeding = cfg.clone();
                 let system = liquid::LiquidSystem::with_pipes(&gpu, solver_pipes, pipes, cfg);
                 let fill = (fill > 0.0).then(|| {
@@ -988,6 +1041,24 @@ impl Volume {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut solver = solver;
+        let table = solver.colliders();
+        let gather = GatherParams {
+            band: index,
+            capacity: table.capacity(),
+            tiles: table.tiles(),
+            _pad: 0,
+            size: [size.x, size.y, size.z, build.dx],
+        };
+        // The host writes the table from now on (the gather).
+        table.written_on_gpu();
+        let gather_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Neural Fluids Colliders Params"),
+            size: std::mem::size_of::<GatherParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&gather_params, 0, bytemuck::bytes_of(&gather));
         let mut volume = Volume {
             build,
             solver,
@@ -1000,48 +1071,63 @@ impl Volume {
             params,
             group: None,
             written: false,
-            centres: [None; MAX_OBSTACLES as usize],
-            since_scene: 0.0,
-            colliders: Vec::with_capacity(liquid::MAX_COLL),
+            gather_params,
+            gather_group: None,
+            gathered: None,
+            gathers: 0,
         };
-        volume.map_scene(row, obstacles);
+        volume.map_gravity(row);
         volume
     }
 
-    /// Gravity and the colliders, from the volume's row and the obstacle
-    /// rows: each collider's wall velocity is how far its centre moved since
-    /// the last mapping.
-    fn map_scene(&mut self, row: &NeuralFluidsVolumeRow, obstacles: &[NeuralFluidsObstacleRow]) {
-        let Some(grid) = GridFrame::of(row) else {
-            return;
-        };
-        let gravity = grid.vector(GRAVITY).to_array();
-        let size = self.build.size();
-        let elapsed = std::mem::take(&mut self.since_scene);
-        self.colliders.clear();
-        for (i, o) in obstacles.iter().enumerate().take(MAX_OBSTACLES as usize) {
-            let Some((shape, centre)) = collider_in(&grid, o) else {
-                self.centres[i] = None;
-                continue;
-            };
-            let velocity = match self.centres[i] {
-                // A jump of more than a few cells is a row that changed
-                // owner, not a motion.
-                Some(last) if elapsed > 0.0 && (centre - last).length() < 4.0 * self.build.dx.max(0.25) => {
-                    (centre - last) / elapsed
-                }
-                _ => Vec3::ZERO,
-            };
-            self.centres[i] = Some(centre);
-            if self.colliders.len() < liquid::MAX_COLL && reaches(&shape, size, self.build.dx) {
-                self.colliders.push(solver::Collider {
-                    shape,
-                    velocity: velocity.to_array(),
-                    kinematic: false,
-                });
-            }
+    /// Gravity in the grid's axes, from the volume's row.
+    fn map_gravity(&mut self, row: &NeuralFluidsVolumeRow) {
+        if let Some(axes) = grid_axes(row) {
+            self.solver.set_gravity((axes * GRAVITY).to_array());
         }
-        self.solver.set_scene(gravity, &self.colliders);
+    }
+
+    /// Record the collider gather into the solver's table: the placed
+    /// colliders mapped into this volume's grid, read from `rows` (the
+    /// volume rows) and `placed` on the GPU.
+    fn gather(
+        &mut self,
+        device: &wgpu::Device,
+        cmds: &mut CommandRecorder<'_>,
+        kernels: &FluidKernels,
+        rows: &wgpu::Buffer,
+        placed: &wgpu::Buffer,
+    ) {
+        let made = self
+            .gather_group
+            .as_ref()
+            .is_some_and(|(_, r, p)| r == rows && p == placed);
+        if !made {
+            let table = self.solver.colliders();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Neural Fluids Colliders"),
+                layout: &kernels.gather_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.gather_params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: rows.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: placed.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: table.buffer().as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: table.mask_args().as_entire_binding() },
+                ],
+            });
+            self.gather_group = Some((group, rows.clone(), placed.clone()));
+        }
+        {
+            let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Neural Fluids Colliders"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&kernels.gather_pipeline);
+            pass.set_bind_group(0, &self.gather_group.as_ref().expect("made above").0, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.solver.colliders().written_on_gpu();
+        self.gathers += 1;
     }
 
     /// Upload the initial fill once its worker finished (one upload).
@@ -1090,60 +1176,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sphere_obstacle_lands_in_grid_metres_and_gravity_points_down_the_box() {
+    fn gravity_points_down_the_box_in_its_own_axes() {
         let row = row_at(Vec3::new(10.0, 2.0, 0.0), Vec3::new(2.0, 1.0, 2.0));
-        let grid = GridFrame::of(&row).unwrap();
-        let g = grid.vector(GRAVITY);
+        let g = grid_axes(&row).unwrap() * GRAVITY;
         assert!((g - Vec3::new(0.0, -9.81, 0.0)).length() < 1e-5);
-        // A sphere of radius 0.5 at (10.5, 2, 0) in the frame, owner scale 2.
-        let mut o = NeuralFluidsObstacleRow {
-            inv: [[0.0; 4]; 3],
-            kind: helio_neural_fog_api::shape::SPHERE,
-            dims: [0.25, 0.0, 0.0],
-            softness: 0.0,
-            strength: 1.0,
-            _pad: [0; 2],
-        };
-        for i in 0..3 {
-            o.inv[i][i] = 0.5;
+        // A box turned a quarter turn about z: its own y is the frame's -x, so
+        // gravity pulls along its own -x.
+        let mut turned = row_at(Vec3::ZERO, Vec3::ONE);
+        for (i, a) in [Vec3::Y, -Vec3::X, Vec3::Z].iter().enumerate() {
+            turned.inv[i] = [a.x, a.y, a.z, 0.0];
         }
-        o.inv[0][3] = -10.5 * 0.5;
-        o.inv[1][3] = -2.0 * 0.5;
-        let (shape, centre) = collider_in(&grid, &o).unwrap();
-        assert!((centre - Vec3::new(2.5, 1.0, 2.0)).length() < 1e-5, "{centre}");
-        match shape {
-            solver::Shape::Sphere { radius, .. } => assert!((radius - 0.5).abs() < 1e-5),
-            _ => panic!("{shape:?}"),
-        }
-        // A zeroed (unplaced) row is no collider.
-        o.inv = [[0.0; 4]; 3];
-        assert!(collider_in(&grid, &o).is_none());
-    }
-
-    #[test]
-    fn a_capsule_runs_along_its_axis() {
-        let row = row_at(Vec3::ZERO, Vec3::splat(2.0));
-        let grid = GridFrame::of(&row).unwrap();
-        let mut o = NeuralFluidsObstacleRow {
-            inv: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
-            kind: helio_neural_fog_api::shape::CAPSULE,
-            dims: [0.2, 1.0, 2.0],
-            softness: 0.0,
-            strength: 1.0,
-            _pad: [0; 2],
-        };
-        let (shape, _) = collider_in(&grid, &o).unwrap();
-        let solver::Shape::Capsule { a, b, radius } = shape else {
-            panic!("{shape:?}")
-        };
-        assert!((Vec3::from(b) - Vec3::from(a) - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5);
-        assert!((radius - 0.2).abs() < 1e-6);
-        o.kind = helio_neural_fog_api::shape::BOX;
-        o.dims = [0.5, 0.25, 1.0];
-        let (shape, _) = collider_in(&grid, &o).unwrap();
-        let solver::Shape::Box { half, .. } = shape else {
-            panic!("{shape:?}")
-        };
-        assert_eq!(half, [0.5, 0.25, 1.0]);
+        let g = grid_axes(&turned).unwrap() * GRAVITY;
+        assert!((g - Vec3::new(-9.81, 0.0, 0.0)).length() < 1e-5, "{g}");
     }
 }

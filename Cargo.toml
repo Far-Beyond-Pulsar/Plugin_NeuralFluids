@@ -29,7 +29,7 @@ ui_level_editor = { workspace = true, optional = true }
 pulsar_scenedb = { workspace = true }
 pulsar_world_registry = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness and
-# physics, whose colliders' obstacle rows the join places.
+# physics, whose colliders' collision sources the join places.
 helio-core = { workspace = true }
 helio-scene-join = { workspace = true }
 wgpu = { workspace = true }
@@ -37,7 +37,7 @@ bytemuck = { workspace = true }
 pollster = "=0.4.0"
 glam = { workspace = true }
 physics_plugin = { workspace = true }
-helio-neural-fog-api = { workspace = true }
+helio-frame-api = { workspace = true }
 
 [lints]
 workspace = true

@@ -24,6 +24,18 @@ recording seam, lifetime, density band, compiles).
 device, writes files or needs `nf_neural` behind it. Their manifests do not
 inherit from a workspace (the engine's workspace reads them too).
 
+## Collision sources
+
+Colliders reach the solvers only through the frame's contract `helio_frame_api::collision` (no physics or other
+plugin's api crate): `scene_rows.rs` adds `collision::table(.., effects::FLUIDS, MAX_OBSTACLES)` to the plugin's row
+join, which places the source rows flagged for fluids into `PlacedCollider` rows (`neural_fluids_obstacles`).
+`shaders/neural_fluids_colliders.wgsl` gathers them, on the GPU, into each solver's `nf_solver::ColliderTable` (at most
+`sim::SIM_COLLIDERS`, in row order); never read collider rows back. It includes the contract's snippet
+(`//!use frame_collision`) and the solver's record (`//!use nf_solver_colliders`, `sim/nf_solver/shaders/colliders.wgsl`,
+the one definition; the standalone `set_colliders` writes the same record), never a copy. Whoever writes the records also
+writes the mask's indirect arguments (`coll_mask_groups`). Without a producer nothing is placed. The README's "Collision sources" section and Pulsar-Native's `.agents/COLLISION_SOURCES.md`
+have the layout.
+
 Before any change here, load the **`helio-architecture`** skill
 (`crates/renderer/helio/.agents/skills/helio-architecture/SKILL.md` in a
 Pulsar-Native checkout) and end with its report section.

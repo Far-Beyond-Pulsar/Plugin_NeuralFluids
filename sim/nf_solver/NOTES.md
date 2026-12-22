@@ -13,11 +13,12 @@ timings are provisional because other agents use the GPU at the same time and no
 | `src/mac.rs` | `MacBuffers`, labels `AIR/FLUID/SOLID`, face counts |
 | `src/projection.rs` | `Projection`, `ProjectionKind`, `NeuralPass` slot, `cpu_stats`, `dump_case` |
 | `src/domain.rs` | `Shape`, `Collider`, `Emitter`, `Species`, `Boundaries` |
+| `src/colliders.rs` | `ColliderTable`: the collider records on the GPU (`set_colliders` or a host's GPU writes), kinematic motion, the 8^3 tile mask |
 | `src/fluid.rs` | `FluidConfig`, `FluidSystem` (advection, forces, colliders, step, readbacks, timing) |
 | `src/scenes.rs` | `smoke_plume`, `hot_plume`, `rayleigh_taylor`, `gas_pour`, `vortex_ring`, `pillars`, `all()` |
 | `src/imgdump.rs` | slice PNGs (species colour, speed ramp, solids grey) |
-| `shaders/*.wgsl` | the kernels listed below and their shared snippets (48 files) |
-| `tests/projection.rs`, `tests/fluid.rs` | 15 asserting tests |
+| `shaders/*.wgsl` | the kernels listed below and their shared snippets (52 files) |
+| `tests/projection.rs`, `tests/fluid.rs` | 19 asserting tests |
 | `examples/dump_scenes.rs`, `examples/bench.rs` | images in `../out/nf_solver/<scene>.png`, benchmark |
 
 ## Kernels
@@ -34,10 +35,13 @@ on the GPU), `sub_mean`, `cg_update`, `cg_pupdate`, `fill`, `copy`.
 Solver: `advect_vel` (per component at its own staggered position, RK2 trace, SL or MacCormack pass 2 with
 min/max limiter), `advect_scalar` (all 4 species as one vec4), `sum4`/`scalar4`/
 `rescale` (species mass fix), `maxvel` (only for a lagged step whose projection did not run), `cell_update`
-(collider rasterisation to labels, emitters, dissipation, density / viscosity / extinction per cell), `faces`
-(beta, wall velocities, buoyancy, emitter velocity, all three axes in one dispatch), `vorticity` (cell-centred
+(collider rasterisation to labels through the tile mask, emitters, dissipation, density / viscosity / extinction per cell), `faces`
+(beta, wall velocities with the collider's spin, buoyancy, emitter velocity, all three axes in one dispatch), `vorticity` (cell-centred
 velocity from the faces, curl and |curl|), `confine`, `viscosity` (one Jacobi iteration of the implicit
-diffusion per axis).
+diffusion per axis). Colliders: `coll_advance` (kinematic colliders move on the GPU, so each step of a submission has its
+own pose), `coll_mask` (one bit per collider and 8^3 tile, an indirect dispatch: none without colliders); both only when
+the records changed. The record is `shaders/colliders.wgsl` (8 vec4; record 0 the header), the queries
+`shaders/collider_query.wgsl`; `nf_liquid` and the engine's gather include the same files.
 
 Every step is ONE command encoder and one submit, no readback in the hot path (the CFL max-velocity read is
 the only readback, and only when `substeps = None`). Parameters of all dispatches of a module are written once

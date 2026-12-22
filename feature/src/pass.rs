@@ -27,13 +27,13 @@ use crate::shapes::ShapeCache;
 use crate::sim::Simulations;
 use crate::weights::MlpWeights;
 use crate::{
-    NeuralFluidsObstacleRow, NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY,
+    NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY,
     MAX_SHAPES, NEURAL_FLUIDS_HDR, NEURAL_FLUIDS_OBSTACLES, NEURAL_FLUIDS_VOLUMES,
     SIMULATED_SHAPE_KEY, SHAPE_SIDE,
 };
 
 /// The first of the neural fluids debug views' modes.
-pub const DEBUG_VIEW_FIRST: u32 = 420;
+pub const DEBUG_VIEW_FIRST: u32 = 430;
 
 pub const DEBUG_VIEWS: [DebugViewDescriptor; 2] = [
     DebugViewDescriptor {
@@ -255,8 +255,6 @@ pub struct NeuralFluidsPass {
     /// The shape keys of the live rows (from `volumes`).
     keys: Vec<u32>,
     keys_generation: u64,
-    /// The placed obstacle rows, read back while a volume simulates.
-    obstacles: RowReadback<NeuralFluidsObstacleRow>,
     liveness: helio_core::SceneBufferLiveness,
     /// The simulated and liquid volumes' solvers and their density bands.
     sims: Simulations,
@@ -640,7 +638,6 @@ impl NeuralFluidsPass {
             volumes: RowReadback::new("Neural Fluids Volume Readback"),
             keys: Vec::new(),
             keys_generation: 0,
-            obstacles: RowReadback::new("Neural Fluids Obstacle Readback"),
             liveness: helio_core::SceneBufferLiveness::default(),
             sims: Simulations::default(),
             simulating: false,
@@ -823,12 +820,9 @@ impl RenderPass for NeuralFluidsPass {
         // either its shape or the simulation is ready.
         self.simulating = live
             && (self.keys.contains(&SIMULATED_SHAPE_KEY) || self.keys.contains(&LIQUID_SHAPE_KEY));
-        // The colliders the solvers keep out of: read only while one simulates.
-        let obstacles = ctx
-            .scene_buffers
-            .get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES))
-            .filter(|_| self.simulating);
-        self.obstacles.update(ctx.device, obstacles);
+        // The volume rows (readback): what each solver is built from and its
+        // gravity. Its colliders never come back to the CPU: each solver
+        // gathers them on the GPU in `execute`.
         let rows: &[NeuralFluidsVolumeRow] = if self.simulating { &self.volumes.rows } else { &[] };
         self.sims.prepare(
             ctx.device,
@@ -836,8 +830,6 @@ impl RenderPass for NeuralFluidsPass {
             &self.settings,
             rows,
             self.volumes.generation,
-            &self.obstacles.rows,
-            self.obstacles.generation,
             ctx.time_delta,
         );
         let atlas_ready = self.shapes.atlas().is_some();
@@ -866,11 +858,10 @@ impl RenderPass for NeuralFluidsPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        // The row reads ride the frame's stream, quiet or not.
+        // The row read rides the frame's stream, quiet or not.
         {
             let mut cmds = ctx.graphics_cmds();
             self.volumes.record(&mut cmds);
-            self.obstacles.record(&mut cmds);
         }
         if self.pass_through(ctx.registry).is_some() {
             return Ok(());
@@ -972,13 +963,12 @@ impl RenderPass for NeuralFluidsPass {
             .get(BufferKey::of(helio_light_api::LIGHT_LIST))
             .map(|h| h.buffer.clone())
             .unwrap_or_else(|| self.fallback_lights.clone());
-        let Some(rows) = ctx
-            .scene_buffers
-            .get(BufferKey::of(NEURAL_FLUIDS_VOLUMES))
-            .map(|h| h.buffer.clone())
-        else {
+        let Some(rows_handle) = ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_VOLUMES)).cloned() else {
             return Ok(());
         };
+        let rows = rows_handle.buffer.clone();
+        // The placed colliders the solvers gather (absent without a producer).
+        let colliders = ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES)).cloned();
         self.cache.end_frame();
         let group = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
             self.cache.bind_group(
@@ -993,7 +983,7 @@ impl RenderPass for NeuralFluidsPass {
         // The simulations step before the march reads their bands.
         if self.simulating {
             let mut cmds = ctx.graphics_cmds();
-            self.sims.execute(device, ctx.queue, &mut cmds);
+            self.sims.execute(device, ctx.queue, &mut cmds, &rows_handle, colliders.as_ref());
         }
         let sim_density = self
             .simulating

@@ -7,33 +7,19 @@ category = "Rendering"
 world_registered = true
 own_gpu_columns = true
 owner = "neural_fluids_component::component"
-disposition = "render. Its derived source row is written on every insert, write, removal and replay; the plugin's row join places it into neural_fluids_volumes, which the neural fluids pass reads. A `Simulated` density source carries the simulation's marker key: its density is a gas on the fluid solver (sim/nf_solver) the pass steps in its frame, walled by colliders flagged as obstacles (physics). A `Liquid` source carries the liquid solver's marker: its density is the FLIP liquid's (sim/nf_liquid) particle density. Both are resampled into the row's band of the density texture the march reads; the row's sim block carries the component's simulation authoring"
+disposition = "render. Its derived source row is written on every insert, write, removal and replay; the plugin's row join places it into neural_fluids_volumes, which the neural fluids pass reads. A `Simulated` density source carries the simulation's marker key: its density is a gas on the fluid solver (sim/nf_solver) the pass steps in its frame, walled by the frame's collision sources flagged for fluids (helio_frame_api::collision; physics derives them from colliders with `affects_fluids`). A `Liquid` source carries the liquid solver's marker: its density is the FLIP liquid's (sim/nf_liquid) particle density. Both are resampled into the row's band of the density texture the march reads; the row's sim block carries the component's simulation authoring"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/neural_fluids/component/src/lib.rs"
-status = "verified"
-
-[[schema]]
-type = "NeuralFluidsObstacleRow"
-path = "helio_pass_neural_fluids::NeuralFluidsObstacleRow"
-buffers = ["neural_fluids_obstacles"]
-clears_on_remove = false
-releases_var_len = false
-registered = true
-writer = "the plugin's row join, from the obstacle source rows physics derives under `neural_fog_obstacle_sources` (helio_neural_fog_api), placed at each collider's owner"
-owner = "helio_pass_neural_fluids::scene_rows"
-disposition = "keep: the solvers' walls (spheres, boxes, capsules in each volume's grid); a round shape's row carries its axis in its third dimension"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/neural_fluids/tests/scene_rows.rs (colliders_flagged_fog_obstacle_become_placed_obstacles)"
 status = "verified"
 
 # ── GPU buffer keys ─────────────────────────────────────────────
 
 [[buffer]]
 key = "neural_fluids_obstacles"
-producers = ["NeuralFluidsObstacleRow"]
+producers = ["PlacedCollider"]
 consumers = []
 owner = "helio_pass_neural_fluids::scene_rows"
-disposition = "keep: the join's placed obstacle rows, read back by the pass and mapped into each simulated volume's grid as the solver's colliders; empty without physics"
+disposition = "keep: the join's placed collision sources (helio_frame_api::collision::PlacedCollider, the frame's placement, flagged for fluids), gathered on the GPU by the pass into each simulated volume's solver as its colliders; empty without a producer"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/neural_fluids/tests/scene_rows.rs (colliders_flagged_fog_obstacle_become_placed_obstacles)"
+test = "plugins/vendor/neural_fluids/tests/scene_rows.rs (colliders_flagged_for_fluids_become_placed_obstacles, only_sources_meant_for_fluids_are_placed, without_a_producer_nothing_is_placed)"
 status = "verified"

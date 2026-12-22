@@ -111,6 +111,14 @@ macro_rules! sh {
     };
 }
 
+/// The solver's collider record (`ColliderRecord`): the struct and its pure functions (signed distance, velocity
+/// at a point, bounds). The one definition: every kernel that reads colliders includes it, and so does a host
+/// that writes records on the GPU (see `ColliderTable::written_on_gpu`).
+pub const COLLIDER_WGSL: &str = sh!("colliders");
+/// Point queries over a collider table through its tile mask (`coll_inside`, `coll_nearest`): needs the kernel
+/// to bind the records as `colls` and the mask as `cmask`.
+pub const COLLIDER_QUERY_WGSL: &str = sh!("collider_query");
+
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -150,7 +158,11 @@ impl Pipes {
     pub fn build(device: &Device) -> Arc<Pipes> {
         let common = sh!("common");
         let stencil = sh!("stencil");
-        let scene = sh!("scene_common");
+        // the emitters' record and the colliders'; kernels that test points against colliders also get the
+        // tile-mask queries
+        let scene = format!("{}\n{COLLIDER_WGSL}", sh!("scene_common"));
+        let scene_query = format!("{scene}\n{COLLIDER_QUERY_WGSL}");
+        let (scene, scene_query) = (scene.as_str(), scene_query.as_str());
         let vel = sh!("velsample");
         // the template uses a bare `T`; avoid clobbering identifiers by substituting a unique token
         let tp = |arr: &str, ty: &str, load: &str| -> String {
@@ -193,7 +205,9 @@ impl Pipes {
         add!("upsample_f1", sh!("upsample_f1"), 2);
         add!("pack_f1", sh!("pack_f1"), 2);
         add!("pack_v4", sh!("pack_v4"), 2);
-        add!("tile_mark", &sh!("tile_mark").replace("// SCENE_COMMON\n", scene), 7);
+        add!("tile_mark", &sh!("tile_mark").replace("// SCENE_COMMON\n", scene_query), 8);
+        add!("coll_mask", &format!("{COLLIDER_WGSL}\n{}", sh!("coll_mask")), 2);
+        add!("coll_advance", &format!("{COLLIDER_WGSL}\n{}", sh!("coll_advance")), 1);
         add!("tile_compact", sh!("tile_compact"), 5);
         add!("tile_args", sh!("tile_args"), 2);
         add!("turbulence", sh!("turbulence"), 7);
@@ -235,9 +249,9 @@ impl Pipes {
             let base = if flags & V_CULL != 0 { cull_variant(&adv(sh!("advect_vel"), flags, false), 6, "axis") } else { adv(sh!("advect_vel"), flags, false) };
             variants.push(("advect_vel", flags, base, if flags & V_CULL != 0 { 7 } else { 6 }, ""));
         }
-        let cu = sh!("cell_update").replace("// SCENE_COMMON\n", scene);
-        variants.push(("cell_update", 0, cu.clone(), 9, ""));
-        variants.push(("cell_update", V_CULL, cull_variant(&cu, 9, "cell"), 10, ""));
+        let cu = sh!("cell_update").replace("// SCENE_COMMON\n", scene_query);
+        variants.push(("cell_update", 0, cu.clone(), 10, ""));
+        variants.push(("cell_update", V_CULL, cull_variant(&cu, 10, "cell"), 11, ""));
         let fc = sh!("faces").replace("// SCENE_COMMON\n", scene);
         variants.push(("faces", 0, fc.clone(), 11, ""));
         variants.push(("faces", V_CULL, cull_variant(&fc, 11, "faces"), 12, ""));
