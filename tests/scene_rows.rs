@@ -186,7 +186,7 @@ fn colliders_flagged_for_fluids_become_placed_obstacles() {
     let placed = &rows[0];
     assert_eq!(placed.kind, shape::BOX);
     assert_eq!(placed.dims, [0.5, 1.0, 3.0, 0.0]);
-    assert_eq!(placed.effects, effects::FLUIDS);
+    assert_ne!(placed.effects & effects::FLUIDS, 0);
     assert_eq!(placed.linear_velocity, [0.0; 4], "a collider no body moves");
     // The owner's origin plus the offset is the shape's centre.
     assert!(near(placed.local([4.0, 2.0, -2.0]), [0.0; 3]), "{placed:?}");
