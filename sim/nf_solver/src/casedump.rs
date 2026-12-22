@@ -82,6 +82,8 @@ pub fn manifest_line(file: &str, source: &str, scene: &str, step: u64, time: f32
 
 pub const MANIFEST_HEADER: &str = "file\tsource\tscene\tdims\tstep\ttime_s\tfluid\tair\tsolid\tmax_abs_D\trel_res_qref\trel_res_qprev\tbeta_ratio";
 
+// A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
+#[allow(clippy::disallowed_methods)]
 pub fn read_case_file(path: &std::path::Path) -> std::io::Result<Case> {
     nf_neural::dump::read_case(&mut std::io::BufReader::new(std::fs::File::open(path)?))
 }

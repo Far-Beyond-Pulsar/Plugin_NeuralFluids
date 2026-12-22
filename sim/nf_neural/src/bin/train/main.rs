@@ -1,5 +1,10 @@
 //! Trainer: `cargo run -p nf_neural --release --bin train -- --steps 6000 ...`
 //! `--eval-only <weights.nfw>` prints the full held-out tables (32^3, 64^3, density ratio 1000:1).
+
+// The trainer reads and writes its own weights, logs and cases at the paths its command line
+// names, never a project file (Pulsar: architecture/std-fs-allowed.txt).
+#![allow(clippy::disallowed_methods)]
+
 use nf_neural::case::Case;
 use nf_neural::dataset::{generate, GenConfig};
 use nf_neural::dump;
