@@ -3,9 +3,9 @@
 use super::*;
 
 use engine_fs::virtual_fs;
+use helio_pass_neural_fluids::NeuralFluidsSimRow;
 use helio_pass_neural_fluids::presets::VolumeKind;
 use helio_pass_neural_fluids::shapes::{ShapeFiles, ShapeSource};
-use helio_pass_neural_fluids::NeuralFluidsSimRow;
 use std::path::PathBuf;
 
 impl DensityPreset {
@@ -37,7 +37,7 @@ impl FluidVolumeComponent {
             DensitySource::Simulated => false,
             DensitySource::Liquid => true,
             DensitySource::Preset | DensitySource::VolumeFile => {
-                return NeuralFluidsSimRow::default()
+                return NeuralFluidsSimRow::default();
             }
         };
         let density = if liquid {

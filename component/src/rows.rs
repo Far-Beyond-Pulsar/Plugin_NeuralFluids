@@ -188,7 +188,6 @@ mod tests {
 
     #[test]
     fn a_liquid_volume_derives_an_enabled_row_with_the_liquid_marker() {
-
         let mut fog = FluidVolumeComponent::default();
         fog.density_source = DensitySource::Liquid;
         let row = NeuralFluidsSourceRow::of(&fog);

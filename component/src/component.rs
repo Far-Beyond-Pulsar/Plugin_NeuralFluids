@@ -159,7 +159,6 @@ impl Default for FluidVolumeComponent {
             initial_fill: 0.0,
             open_top: false,
         }
-
     }
 }
 

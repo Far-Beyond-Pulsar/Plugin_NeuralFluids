@@ -7,9 +7,11 @@ use engine_backend::subsystems::render::RenderFeatureRegistration;
 /// The pass's settings from the project's `neural_fluids` settings.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
     use engine_backend::subsystems::render::helio_renderer::project_settings;
-    config.with_feature(helio_pass_neural_fluids::NeuralFluidsSettings::from_settings(
-        &project_settings::resolved(&helio_pass_neural_fluids::NEURAL_FLUIDS),
-    ))
+    config.with_feature(
+        helio_pass_neural_fluids::NeuralFluidsSettings::from_settings(&project_settings::resolved(
+            &helio_pass_neural_fluids::NEURAL_FLUIDS,
+        )),
+    )
 }
 
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
