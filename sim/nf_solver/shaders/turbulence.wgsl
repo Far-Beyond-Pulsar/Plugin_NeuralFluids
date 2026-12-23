@@ -9,12 +9,8 @@
 // (so div v = 0 analytically), 6 random modes per octave, octave o has wavenumber k0 2^o and amplitude 2^(-o/3).
 // u += dt * strength * mask * v at every open face. p.d = cell dims, p.a.x = octaves, p.a.y = mask by species,
 // p.a.z = seed, p.f = (dx, dt, strength, k0 = 2 pi / wavelength), p.g = (time, drift speed m/s, mask reference fraction, 0)
-fn pcg(v: u32) -> u32 {
-  let s = v * 747796405u + 2891336453u;
-  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-  return (w >> 22u) ^ w;
-}
-fn rnd(k: u32) -> f32 { return f32(pcg(k) >> 8u) / 16777216.0; }
+//!use helio_prelude
+fn rnd(k: u32) -> f32 { return f32(helio_pcg(k) >> 8u) / 16777216.0; }
 fn turb(x: vec3<f32>, t: f32) -> vec3<f32> {
   var v = vec3<f32>(0.0);
   var norm = 0.0;

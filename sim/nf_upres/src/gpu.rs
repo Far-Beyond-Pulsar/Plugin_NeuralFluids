@@ -24,8 +24,18 @@ struct Pipe {
     pipe: ComputePipeline,
 }
 
+/// `src` behind the parameter block every kernel of this module reads.
+fn with_common(src: &str) -> String {
+    format!("{}\n{}", include_str!("../shaders/common.wgsl"), src)
+}
+
+/// The convolution kernel's source for layers of at most `max_cin` input channels, `nv` output vec4s per thread.
+fn conv_source(max_cin: usize, nv: usize) -> String {
+    include_str!("../shaders/conv.wgsl").replace("MAXCIN_XN", &(max_cin * 27 * nv).to_string()).replace("NV", &format!("{nv}u"))
+}
+
 fn make_pipe(gpu: &Gpu, name: &str, src: &str) -> Pipe {
-    let full = format!("{}\n{}", include_str!("../shaders/common.wgsl"), src);
+    let full = with_common(src);
     let module = gpu.device.create_shader_module(ShaderModuleDescriptor { label: Some(name), source: ShaderSource::Wgsl(full.into()) });
     let pipe = gpu.device.create_compute_pipeline(&ComputePipelineDescriptor {
         label: Some(name),
@@ -91,7 +101,7 @@ impl Upscaler {
         Upscaler {
             model: model.clone(),
             prep: make_pipe(gpu, "upres_prep", include_str!("../shaders/prep.wgsl")),
-            conv: make_pipe(gpu, "upres_conv", &include_str!("../shaders/conv.wgsl").replace("MAXCIN_XN", &(model.cfg.layers().iter().map(|l| l.0).max().unwrap() * 27 * conv_nv()).to_string()).replace("NV", &format!("{}u", conv_nv()))),
+            conv: make_pipe(gpu, "upres_conv", &conv_source(model.cfg.layers().iter().map(|l| l.0).max().unwrap(), conv_nv())),
             fin: make_pipe(gpu, "upres_final", include_str!("../shaders/finalize.wgsl")),
             blend: make_pipe(gpu, "upres_blend", include_str!("../shaders/blend.wgsl")),
             weights,
@@ -222,5 +232,31 @@ impl Upscaler {
         self.encode_blend(gpu, &mut enc, a, b, t, count, &out);
         gpu.queue.submit([enc.finish()]);
         out
+    }
+}
+
+#[cfg(test)]
+mod shader_tests {
+    use super::*;
+
+    fn validate(name: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+
+    /// Every kernel the upscaler and the nudge compile, the convolution at both supported widths.
+    #[test]
+    fn every_kernel_validates() {
+        for (name, src) in [("prep", include_str!("../shaders/prep.wgsl")), ("finalize", include_str!("../shaders/finalize.wgsl")), ("blend", include_str!("../shaders/blend.wgsl"))] {
+            validate(name, &with_common(src));
+        }
+        for nv in [2, 4] {
+            for max_cin in [8, 32] {
+                validate(&format!("conv nv {nv} cin {max_cin}"), &with_common(&conv_source(max_cin, nv)));
+            }
+        }
+        validate("nudge", include_str!("../shaders/nudge.wgsl"));
     }
 }

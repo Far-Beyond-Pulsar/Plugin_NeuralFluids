@@ -20,6 +20,11 @@ bytemuck = { version = "1", features = ["derive"] }
 
 
 # Not `bench`: nf_solver has a `bench` example and both would land on one file of the shared target directory.
+
+[dev-dependencies]
+# The assembled kernels are validated without a device.
+naga = { version = "30", features = ["wgsl-in"] }
+
 [[example]]
 name = "liquid_bench"
 path = "examples/bench.rs"

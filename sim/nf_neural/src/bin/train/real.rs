@@ -189,7 +189,7 @@ pub fn run(a: &Args, r: &RealArgs) {
     let mut syn: Vec<Case> = Vec::new();
     let mut chunk_idx = 0u64;
     let mut best = f64::MAX;
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(a.out.join("train_log.csv")).unwrap();
+    let mut log = capped_log::CappedLog::open(a.out.join("train_log.csv"), LOG_SEGMENT_BYTES).unwrap();
     writeln!(log, "# step,lr,loss,sup,res,pol,secs").unwrap();
     let t0 = Instant::now();
     let mut acc = (LossOut::default(), 0usize);

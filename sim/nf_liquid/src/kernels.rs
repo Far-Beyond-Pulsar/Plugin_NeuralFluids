@@ -3,7 +3,7 @@
 //! through the solver's `Ctx` / `Rec` (paged parameter arena, bind-group cache), so one submission may hold any
 //! number of liquid steps.
 use nf_core::Gpu;
-use nf_solver::kernels::{make_kernel, Kernel, KernelSet};
+use nf_solver::kernels::{make_kernel, with_prelude, Kernel, KernelSet};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -95,15 +95,24 @@ impl Pipes {
     }
     /// Compile every liquid kernel on `device` (an engine builds them off its frame).
     pub fn build(device: &wgpu::Device) -> Arc<Pipes> {
-        let (common, snippets, kernels) = sections(SOURCE);
         let mut map = HashMap::new();
-        for (name, nbuf, body) in kernels {
-            // the solver's collider record (one definition) after the common section
-            let src = format!("{common}\n{}\n{}", nf_solver::kernels::COLLIDER_WGSL, expand(&body, &snippets));
+        for (name, nbuf, src) in Self::sources() {
             let k = make_kernel(device, &name, &src, nbuf);
             map.insert(name, k);
         }
         Arc::new(Pipes { map })
+    }
+    /// The assembled source of every kernel [`Pipes::build`] compiles: `(name, buffers, WGSL)`.
+    pub fn sources() -> Vec<(String, usize, String)> {
+        let (common, snippets, kernels) = sections(SOURCE);
+        kernels
+            .into_iter()
+            .map(|(name, nbuf, body)| {
+                // the solver's collider record (one definition) after the common section
+                let src = format!("{common}\n{}\n{}", nf_solver::kernels::COLLIDER_WGSL, expand(&body, &snippets));
+                (name, nbuf, with_prelude(src))
+            })
+            .collect()
     }
     pub fn get(&self, n: &str) -> &Kernel {
         self.map.get(n).unwrap_or_else(|| panic!("no kernel {n}"))

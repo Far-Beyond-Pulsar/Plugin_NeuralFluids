@@ -134,6 +134,134 @@ fn plan(net: &Net) -> Result<(Vec<Ten>, Vec<Op>), NeuralError> {
     Ok((tens, ops))
 }
 
+/// The weights as the kernels read them: the vec4s, per layer the offsets `(weights, bias)` inside its own buffer,
+/// and each layer's range in the vec4s.
+#[allow(clippy::type_complexity)]
+fn pack_weights(net: &Net) -> (Vec<[f32; 4]>, Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    // weights, repacked: per layer bias (co4 vec4) then [tap][ci][co4] vec4
+    let mut wv: Vec<[f32; 4]> = vec![];
+    let mut offs = vec![];
+    let mut ranges: Vec<(usize, usize)> = vec![];
+    for (li, l) in net.layers.iter().enumerate() {
+        let start = wv.len();
+        if l.cout == 1 {
+            // final 1x1 layer: bias vec4, then cin/4 vec4 of weights
+            let b_off = wv.len();
+            wv.push([net.theta[l.b_off], 0.0, 0.0, 0.0]);
+            let w_off = wv.len();
+            for c in 0..l.cin / 4 {
+                let w = &net.theta[l.w_off..l.b_off];
+                wv.push([w[4 * c], w[4 * c + 1], w[4 * c + 2], w[4 * c + 3]]);
+            }
+            offs.push((w_off - start, b_off - start));
+            ranges.push((start, wv.len()));
+            continue;
+        }
+        let co4 = l.cout / 4;
+        let cinp = if li == 0 { 12 } else { l.cin };
+        let b_off = wv.len();
+        for o in 0..co4 {
+            let b = &net.theta[l.b_off..l.b_off + l.cout];
+            wv.push([b[4 * o], b[4 * o + 1], b[4 * o + 2], b[4 * o + 3]]);
+        }
+        let w_off = wv.len();
+        let taps = if l.k == 3 { 27 } else { 1 };
+        let w = &net.theta[l.w_off..l.b_off];
+        for t in 0..taps {
+            for ci in 0..cinp {
+                for o in 0..co4 {
+                    let mut v = [0.0f32; 4];
+                    for j in 0..4 {
+                        if ci < l.cin {
+                            v[j] = w[((4 * o + j) * l.cin + ci) * taps + t];
+                        }
+                    }
+                    wv.push(v);
+                }
+            }
+        }
+        offs.push((w_off - start, b_off - start));
+        ranges.push((start, wv.len()));
+    }
+    (wv, offs, ranges)
+}
+
+/// One kernel of a network's step list.
+struct StepSource {
+    name: String,
+    src: String,
+    groups: [u32; 3],
+    bufs: Vec<B>,
+    flops: f64,
+}
+
+/// The kernels of `net` over `dims` cells (padded: `pdims`), in the order they run. `fuse0` puts the input assembly
+/// into the first convolution.
+#[allow(clippy::too_many_arguments)]
+fn step_sources(net: &Net, dims: [u32; 3], pdims: [u32; 3], tens_d: &[Ten], ops: &[Op], offs: &[(usize, usize)], wn: &[usize], fuse0: bool) -> Vec<StepSource> {
+    let g3 = |d: [u32; 3]| [d[0].div_ceil(8), d[1].div_ceil(4), d[2].div_ceil(4)];
+    let mut steps = vec![];
+    let n = dims[0] as u64 * dims[1] as u64 * dims[2] as u64;
+    steps.push(StepSource {
+        name: "stats".into(),
+        src: gen_stats(dims),
+        groups: [(n as u32).div_ceil(256), 1, 1],
+        bufs: vec![B::Label, B::Bx, B::By, B::Bz, B::D, B::Stats],
+        flops: 0.0,
+    });
+    if !fuse0 {
+    steps.push(StepSource {
+        name: "input".into(),
+        src: gen_input(dims, pdims),
+        groups: g3(pdims),
+        bufs: vec![B::Label, B::Bx, B::By, B::Bz, B::D, B::Q, B::Stats, B::Tens(0)],
+        flops: 0.0,
+    });
+    }
+    for op in ops {
+        match *op {
+            Op::Conv { layer, a, b, out, act, level } => {
+                let l = &net.layers[layer];
+                let d = lvl(pdims, level);
+                let cg = ConvGen { wn: wn[layer], d, ca: tens_d[a].c4, cb: b.map(|b| tens_d[b].c4).unwrap_or(0), co: l.cout / 4, w_off: offs[layer].0, b_off: offs[layer].1, act, split: split_for(d, l.cout / 4), block: block_for(d, l.cout / 4), fused: None };
+                let mut cg = cg;
+                if layer == 0 && fuse0 {
+                    cg.fused = Some(dims);
+                }
+                let nm = format!("conv{layer} L{level} {}->{}", 4 * (cg.ca + cg.cb), l.cout);
+                steps.push(StepSource {
+                    name: nm.clone(),
+                    src: gen_conv(&cg),
+                    groups: if cg.block != [1, 1, 1] { [d[0].div_ceil(8 * cg.block[0]), d[1].div_ceil(4 * cg.block[1]), d[2].div_ceil(4 * cg.block[2])] } else if cg.split { [d[0].div_ceil(8), d[1].div_ceil(4), d[2].div_ceil(4) * cg.co as u32] } else { g3(d) },
+                    bufs: if cg.fused.is_some() { vec![B::Weights(layer), B::Label, B::Bx, B::By, B::Bz, B::D, B::Q, B::Stats, B::Tens(out)] } else { vec![B::Weights(layer), B::Tens(a), b.map(B::Tens).unwrap_or(B::Skip), B::Tens(out)] },
+                    flops: 2.0 * (d[0] * d[1] * d[2]) as f64 * (27 * 4 * (cg.ca + cg.cb) * l.cout) as f64,
+                });
+            }
+            Op::Pool { src, dst, level } => {
+                let fine = lvl(pdims, level - 1);
+                let crs = lvl(pdims, level);
+                steps.push(StepSource {
+                    name: format!("pool L{}->L{level}", level - 1),
+                    src: gen_pool(fine, tens_d[src].c4),
+                    groups: g3(crs),
+                    bufs: vec![B::Tens(src), B::Tens(dst)],
+                    flops: 0.0,
+                });
+            }
+            Op::Out { layer, a } => {
+                steps.push(StepSource {
+                    name: "out".into(),
+                    src: gen_out(dims, pdims, tens_d[a].c4, offs[layer].0, offs[layer].1, wn[layer]),
+                    groups: g3(dims),
+                    bufs: vec![B::Weights(layer), B::Tens(a), B::Label, B::Stats, B::Q],
+                    flops: 0.0,
+                });
+            }
+        }
+    }
+    steps
+}
+
 fn lvl(d: [u32; 3], l: usize) -> [u32; 3] {
     [d[0] >> l, d[1] >> l, d[2] >> l]
 }
@@ -545,51 +673,7 @@ impl GpuNet {
         let lv = net.cfg.levels();
         let m = 1u32 << (lv - 1);
         let pdims = dims.map(|d| d.div_ceil(m) * m);
-        // weights, repacked: per layer bias (co4 vec4) then [tap][ci][co4] vec4
-        let mut wv: Vec<[f32; 4]> = vec![];
-        let mut offs = vec![];
-        let mut ranges: Vec<(usize, usize)> = vec![];
-        for (li, l) in net.layers.iter().enumerate() {
-            let start = wv.len();
-            if l.cout == 1 {
-                // final 1x1 layer: bias vec4, then cin/4 vec4 of weights
-                let b_off = wv.len();
-                wv.push([net.theta[l.b_off], 0.0, 0.0, 0.0]);
-                let w_off = wv.len();
-                for c in 0..l.cin / 4 {
-                    let w = &net.theta[l.w_off..l.b_off];
-                    wv.push([w[4 * c], w[4 * c + 1], w[4 * c + 2], w[4 * c + 3]]);
-                }
-                offs.push((w_off - start, b_off - start));
-                ranges.push((start, wv.len()));
-                continue;
-            }
-            let co4 = l.cout / 4;
-            let cinp = if li == 0 { 12 } else { l.cin };
-            let b_off = wv.len();
-            for o in 0..co4 {
-                let b = &net.theta[l.b_off..l.b_off + l.cout];
-                wv.push([b[4 * o], b[4 * o + 1], b[4 * o + 2], b[4 * o + 3]]);
-            }
-            let w_off = wv.len();
-            let taps = if l.k == 3 { 27 } else { 1 };
-            let w = &net.theta[l.w_off..l.b_off];
-            for t in 0..taps {
-                for ci in 0..cinp {
-                    for o in 0..co4 {
-                        let mut v = [0.0f32; 4];
-                        for j in 0..4 {
-                            if ci < l.cin {
-                                v[j] = w[((4 * o + j) * l.cin + ci) * taps + t];
-                            }
-                        }
-                        wv.push(v);
-                    }
-                }
-            }
-            offs.push((w_off - start, b_off - start));
-            ranges.push((start, wv.len()));
-        }
+        let (wv, offs, ranges) = pack_weights(net);
         let lw: Vec<Buffer> = ranges
             .iter()
             .enumerate()
@@ -625,73 +709,12 @@ impl GpuNet {
                 cache: None,
             })
         };
-        let g3 = |d: [u32; 3]| [d[0].div_ceil(8), d[1].div_ceil(4), d[2].div_ceil(4)];
-        let mut steps = vec![];
-        let n = dims[0] as u64 * dims[1] as u64 * dims[2] as u64;
-        steps.push(Step {
-            name: "stats".into(),
-            pipe: pipe("neural_stats", gen_stats(dims)),
-            groups: [(n as u32).div_ceil(256), 1, 1],
-            bufs: vec![B::Label, B::Bx, B::By, B::Bz, B::D, B::Stats],
-            bind: None,
-            flops: 0.0,
-        });
         let first_co = net.layers[0].cout / 4;
         let fuse0 = block_for(pdims, first_co) != [1, 1, 1] && std::env::var("NF_FUSE").map(|v| v == "1").unwrap_or(false);
-        if !fuse0 {
-        steps.push(Step {
-            name: "input".into(),
-            pipe: pipe("neural_input", gen_input(dims, pdims)),
-            groups: g3(pdims),
-            bufs: vec![B::Label, B::Bx, B::By, B::Bz, B::D, B::Q, B::Stats, B::Tens(0)],
-            bind: None,
-            flops: 0.0,
-        });
-        }
-        for op in &ops {
-            match *op {
-                Op::Conv { layer, a, b, out, act, level } => {
-                    let l = &net.layers[layer];
-                    let d = lvl(pdims, level);
-                    let cg = ConvGen { wn: wn[layer], d, ca: tens_d[a].c4, cb: b.map(|b| tens_d[b].c4).unwrap_or(0), co: l.cout / 4, w_off: offs[layer].0, b_off: offs[layer].1, act, split: split_for(d, l.cout / 4), block: block_for(d, l.cout / 4), fused: None };
-                    let mut cg = cg;
-                    if layer == 0 && fuse0 {
-                        cg.fused = Some(dims);
-                    }
-                    let nm = format!("conv{layer} L{level} {}->{}", 4 * (cg.ca + cg.cb), l.cout);
-                    steps.push(Step {
-                        name: nm.clone(),
-                        pipe: pipe(&nm, gen_conv(&cg)),
-                        groups: if cg.block != [1, 1, 1] { [d[0].div_ceil(8 * cg.block[0]), d[1].div_ceil(4 * cg.block[1]), d[2].div_ceil(4 * cg.block[2])] } else if cg.split { [d[0].div_ceil(8), d[1].div_ceil(4), d[2].div_ceil(4) * cg.co as u32] } else { g3(d) },
-                        bufs: if cg.fused.is_some() { vec![B::Weights(layer), B::Label, B::Bx, B::By, B::Bz, B::D, B::Q, B::Stats, B::Tens(out)] } else { vec![B::Weights(layer), B::Tens(a), b.map(B::Tens).unwrap_or(B::Skip), B::Tens(out)] },
-                        bind: None,
-                        flops: 2.0 * (d[0] * d[1] * d[2]) as f64 * (27 * 4 * (cg.ca + cg.cb) * l.cout) as f64,
-                    });
-                }
-                Op::Pool { src, dst, level } => {
-                    let fine = lvl(pdims, level - 1);
-                    let crs = lvl(pdims, level);
-                    steps.push(Step {
-                        name: format!("pool L{}->L{level}", level - 1),
-                        pipe: pipe("neural_pool", gen_pool(fine, tens_d[src].c4)),
-                        groups: g3(crs),
-                        bufs: vec![B::Tens(src), B::Tens(dst)],
-                        bind: None,
-                        flops: 0.0,
-                    });
-                }
-                Op::Out { layer, a } => {
-                    steps.push(Step {
-                        name: "out".into(),
-                        pipe: pipe("neural_out", gen_out(dims, pdims, tens_d[a].c4, offs[layer].0, offs[layer].1, wn[layer])),
-                        groups: g3(dims),
-                        bufs: vec![B::Weights(layer), B::Tens(a), B::Label, B::Stats, B::Q],
-                        bind: None,
-                        flops: 0.0,
-                    });
-                }
-            }
-        }
+        let steps: Vec<Step> = step_sources(net, dims, pdims, &tens_d, &ops, &offs, &wn, fuse0)
+            .into_iter()
+            .map(|s| Step { pipe: pipe(&s.name, s.src), name: s.name, groups: s.groups, bufs: s.bufs, bind: None, flops: s.flops })
+            .collect();
         let macs_per_cell = nf_neural::net::macs_per_cell(&net.cfg);
         Ok(GpuNet { gpu: gpu.clone(), dims, pdims, lw, stats, tens, steps, bound: None, macs_per_cell, timer: None })
     }
@@ -885,4 +908,41 @@ fn feat(x: i32, y: i32, z: i32, c4: u32) -> vec4<f32> {{
 ",
         r[0], r[1], r[2]
     )
+}
+
+#[cfg(test)]
+mod shader_tests {
+    use super::*;
+
+    fn validate(name: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+
+    /// Every kernel generated for both shipped networks: levels small enough to split per output, levels large
+    /// enough to be register blocked, and the input assembly fused into the first layer or not.
+    #[test]
+    fn every_generated_kernel_validates() {
+        for weights in [EMBEDDED_BUDGET, EMBEDDED_LARGE] {
+            let net = Net::from_bytes(weights).expect("embedded weights");
+            let (tens, ops) = plan(&net).expect("plan");
+            let (_, offs, ranges) = pack_weights(&net);
+            let wn: Vec<usize> = ranges.iter().map(|&(a, b)| b - a).collect();
+            let m = 1u32 << (net.cfg.levels() - 1);
+            for dims in [[16, 16, 16], [96, 48, 64]] {
+                let pdims = dims.map(|d: u32| d.div_ceil(m) * m);
+                let mut fuses = vec![false];
+                if block_for(pdims, net.layers[0].cout / 4) != [1, 1, 1] {
+                    fuses.push(true);
+                }
+                for fuse0 in fuses {
+                    for step in step_sources(&net, dims, pdims, &tens, &ops, &offs, &wn, fuse0) {
+                        validate(&format!("{} at {dims:?}, fused {fuse0}", step.name), &step.src);
+                    }
+                }
+            }
+        }
+    }
 }
