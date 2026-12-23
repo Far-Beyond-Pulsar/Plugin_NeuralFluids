@@ -40,7 +40,7 @@ status = "unverified"
 
 [[schema]]
 type = "NeuralFluidsSourceRow"
-path = "neural_fluids_component::NeuralFluidsSourceRow"
+path = "neural_fluids_component::rows::NeuralFluidsSourceRow"
 buffers = ["neural_fluids_sources"]
 clears_on_remove = true
 releases_var_len = false
