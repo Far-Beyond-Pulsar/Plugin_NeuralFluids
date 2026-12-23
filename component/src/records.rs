@@ -33,7 +33,8 @@ pub fn fog_to_fluid(entries: &mut Vec<Value>) -> bool {
         }
         let size = |axis: usize| {
             let size = data.get("size").and_then(|size| size.get(axis));
-            size.and_then(Value::as_f64).unwrap_or([10.0, 6.0, 10.0][axis])
+            size.and_then(Value::as_f64)
+                .unwrap_or([10.0, 6.0, 10.0][axis])
         };
         let radius = (0.5 * size(1).min(size(2))).clamp(0.01, 20.0);
         let drift = json!({
