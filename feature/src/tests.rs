@@ -90,6 +90,17 @@ fn settings_default_to_half_resolution() {
 #[test]
 fn the_shaders_validate() {
     validates(crate::MARCH_SHADER, &crate::NeuralFluidsPass::march_snippets());
+    use helio_mats::MaterialBindingMode::{BindingArray, Expanded};
+    for mode in [BindingArray, Expanded] {
+        let table = helio_mats::MaterialBindingConfig {
+            mode,
+            max_textures: 11,
+        };
+        validates(
+            &crate::pass::traced_march_source(table),
+            &crate::NeuralFluidsPass::traced_march_snippets(),
+        );
+    }
     validates(
         include_str!("../shaders/neural_fluids_temporal.wgsl"),
         &[helio_frame_api::history::SNIPPET],
