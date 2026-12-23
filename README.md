@@ -260,7 +260,8 @@ To write it yourself (`NVVOL001`, little-endian):
 
 ## How it works
 
-Solver → density band → march → composite.
+Solver → density band → march. The frame's media composite puts the result among the fog, the clouds
+and what draws after them.
 
 ```mermaid
 flowchart LR
@@ -276,11 +277,10 @@ flowchart LR
   subgraph Pass [Neural fluids pass, media slot]
     V[resolve<br/>sun + lamps per volume] --> M[march<br/>reduced resolution]
     M --> T[temporal<br/>reproject + clamp]
-    T --> X[composite<br/>colour × T + S]
   end
   L[lights, and shadow maps<br/>or the meshes' rays] --> V
   L --> M
-  X --> O[neural_fluids_hdr]
+  T -->|light, opacity,<br/>mean distance| O[Helio's media composite]
 ```
 
 Along each camera ray, inside each box (nearest first, at most 4 per pixel):
@@ -381,7 +381,7 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - Volumes do not shadow each other or the scene's surfaces.
 - Where the frame is ray traced there are no shadow maps: the meshes' shadows in a volume are
   rays, at 8 places along each camera ray a light (the maps: every step), smoothed over frames.
-- Transparent surfaces drawn after the media slot are not composited.
+- A pixel's smoke has one distance. Glass inside it takes the smoke before it as if the smoke were even.
 - The network works in units of the box's largest side: a strongly non-cubic box is outside what it was trained on.
 - At most 8 distinct preset or file shapes are drawn at once, and at most 8 simulated or liquid volumes.
 - Liquids: no surface tension, no air entrainment or bubbles, FLIP not APIC; thin sheets and droplets are blobby at

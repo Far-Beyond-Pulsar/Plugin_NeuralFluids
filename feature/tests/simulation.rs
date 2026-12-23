@@ -15,9 +15,10 @@ use helio_core::{
     SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::collision::{shape, PlacedCollider};
+use helio_frame_api::media::{FrameMedia, MediaLayer};
 use helio_pass_neural_fluids::{
     NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
-    NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_HDR, NEURAL_FLUIDS_OBSTACLES,
+    NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO, NEURAL_FLUIDS_OBSTACLES,
     NEURAL_FLUIDS_VOLUMES, SIMULATED_SHAPE_KEY,
 };
 
@@ -130,15 +131,15 @@ impl RenderPass for ReadHdr {
         "NeuralFluidsTestReadback"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &[NEURAL_FLUIDS_HDR]
+        &[helio_frame_api::color::SCENE_COLOR]
     }
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(NEURAL_FLUIDS_HDR);
+        builder.read(helio_frame_api::color::SCENE_COLOR);
     }
     fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
         let view: &wgpu::TextureView = ctx
             .registry
-            .get(ResourceKey::new(NEURAL_FLUIDS_HDR))
+            .get(ResourceKey::new(helio_frame_api::color::SCENE_COLOR))
             .expect("the composited image");
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -331,7 +332,24 @@ impl Harness {
         };
         let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
         graph.add_pass(Box::new(Sky));
-        graph.add_pass(Box::new(NeuralFluidsPass::new(&device, FORMAT, settings, false)));
+        graph.add_pass(Box::new(NeuralFluidsPass::new(&device, settings, false)));
+        let media = FrameMedia {
+            layers: vec![MediaLayer {
+                colour: NEURAL_FLUIDS_LAYER,
+                info: NEURAL_FLUIDS_LAYER_INFO,
+                metres: 1.0,
+                in_scene_colour: false,
+                rows: &[NEURAL_FLUIDS_VOLUMES],
+            }],
+            ..Default::default()
+        };
+        graph.add_pass(Box::new(helio_pass_media_composite::MediaCompositePass::new(
+            &device,
+            FORMAT,
+            helio_frame_api::color::SCENE_COLOR,
+            None,
+            media,
+        )));
         graph.add_pass(Box::new(ReadHdr { pipeline, output: output.clone() }));
         graph.lock(WIDTH, HEIGHT);
         let texture = |format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {

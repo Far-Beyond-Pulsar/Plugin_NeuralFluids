@@ -1,4 +1,5 @@
 //!use helio_prelude
+//!use frame_media
 //!use light_list
 //!use shadow_atlas
 //!use shadow_lookup
@@ -74,7 +75,7 @@ struct Resolved {
 @group(0) @binding(11) var density_atlas: texture_3d<f32>;
 @group(0) @binding(12) var linear_samp: sampler;
 @group(0) @binding(13) var out_scatter: texture_storage_2d<rgba16float, write>;
-// x the in-scatter weighted mean distance, y the surface's view depth.
+// x the in-scatter weighted mean distance, y the surface's (`MediaLayer::info`).
 @group(0) @binding(14) var out_info: texture_storage_2d<rgba16float, write>;
 // The simulated volumes' density (bands stacked along z like the atlas).
 @group(0) @binding(15) var sim_density: texture_3d<f32>;
@@ -424,11 +425,9 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>) {
     ray.weighted_t = 0.0;
     ray.weight = 0.0;
     var t_surface = 1e30;
-    var view_depth = 1e30;
     if !sky {
         let world = helio_world_from_depth(cameras[0].view_proj_inv, (vec2<f32>(full) + 0.5) / vec2<f32>(g.full_size), raw_depth);
         t_surface = length(world - eye);
-        view_depth = helio_view_depth(cameras[0].proj, raw_depth);
     }
 
     // The volumes the ray crosses, nearest entry first, at most MAX_PIXEL_VOLUMES.
@@ -469,6 +468,6 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ray.weight > 1e-12 { mean_t = ray.weighted_t / ray.weight; }
     let ok = (ray.scatter == ray.scatter) & (abs(ray.scatter) < vec3<f32>(60000.0));
     let scatter = select(vec3<f32>(0.0), ray.scatter, ok);
-    textureStore(out_scatter, vec2<i32>(gid.xy), vec4<f32>(scatter, ray.transmittance));
-    textureStore(out_info, vec2<i32>(gid.xy), vec4<f32>(mean_t, min(view_depth, 6e4), 0.0, 0.0));
+    textureStore(out_scatter, vec2<i32>(gid.xy), vec4<f32>(scatter, 1.0 - ray.transmittance));
+    textureStore(out_info, vec2<i32>(gid.xy), vec4<f32>(mean_t, min(t_surface, MEDIA_LAYER_FAR), 0.0, 0.0));
 }
