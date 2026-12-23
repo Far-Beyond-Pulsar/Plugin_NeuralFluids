@@ -119,6 +119,54 @@ pub const COLLIDER_WGSL: &str = sh!("colliders");
 /// to bind the records as `colls` and the mask as `cmask`.
 pub const COLLIDER_QUERY_WGSL: &str = sh!("collider_query");
 
+/// The owner of the hashes the kernels use (`helio_pcg`): the frame's shared WGSL prelude.
+const PRELUDE: &str = include_str!("../../../../../../crates/renderer/helio/crates/helio-core/src/shader/prelude.wgsl");
+/// A kernel that writes this line gets [`PRELUDE`] ahead of it.
+const PRELUDE_MARKER: &str = "//!use helio_prelude";
+
+/// `src`, behind the frame's shared prelude when it asks for it.
+pub fn with_prelude(src: String) -> String {
+    if src.contains(PRELUDE_MARKER) {
+        format!("{PRELUDE}\n{src}")
+    } else {
+        src
+    }
+}
+
+/// `src` with every line that is `marker` (a whole `// NAME` comment line) replaced by `with`. Works on whatever
+/// line endings the checkout gave the file (matching `"// NAME\n"` silently missed every CRLF shader, which left
+/// the kernel without the code it calls).
+///
+/// # Panics
+/// When no line is the marker.
+pub fn splice(src: &str, marker: &str, with: &str) -> String {
+    let mut out = String::with_capacity(src.len() + with.len());
+    let mut found = false;
+    for line in src.lines() {
+        if line.trim() == marker {
+            out.push_str(with);
+            found = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    assert!(found, "shader has no `{marker}` line");
+    out
+}
+
+/// One kernel as it is compiled.
+pub struct KernelSource {
+    /// The name it is dispatched by (`base`, or `base#flags` for a variant).
+    pub name: &'static str,
+    pub base: &'static str,
+    /// Its `V_*` flags.
+    pub flags: u32,
+    pub src: String,
+    /// Storage buffers it binds (bindings `1..=nbuf`).
+    pub nbuf: usize,
+}
+
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -156,6 +204,16 @@ impl Pipes {
     }
     /// Compile every kernel on `device`.
     pub fn build(device: &Device) -> Arc<Pipes> {
+        let mut map = HashMap::new();
+        let mut names = HashMap::new();
+        for k in Self::sources() {
+            names.insert((k.base, k.flags), k.name);
+            map.insert(k.name, make_kernel(device, k.name, &k.src, k.nbuf));
+        }
+        Arc::new(Pipes { map, names })
+    }
+    /// The assembled source of every kernel and variant [`Pipes::build`] compiles.
+    pub fn sources() -> Vec<KernelSource> {
         let common = sh!("common");
         let stencil = sh!("stencil");
         // the emitters' record and the colliders'; kernels that test points against colliders also get the
@@ -168,17 +226,15 @@ impl Pipes {
         let tp = |arr: &str, ty: &str, load: &str| -> String {
             sh!("samp_tpl").replace("LOAD_EXPR", load).replace("ARR", arr).replace("TYPE_T", ty)
         };
-        let mut v: Vec<(&'static str, String, usize)> = Vec::new();
-        let mut names: HashMap<(&'static str, u32), &'static str> = HashMap::new();
+        let mut v: Vec<KernelSource> = Vec::new();
         macro_rules! add {
             ($name:expr, $body:expr, $nbuf:expr) => {{
                 let name: &'static str = $name;
                 let src = format!("{common}\n{}", $body);
-                v.push((name, src, $nbuf));
-                names.insert((name, 0), name);
+                v.push(KernelSource { name, base: name, flags: 0, src, nbuf: $nbuf });
             }};
         }
-        let with_stencil = |s: &str| s.replace("// STENCIL\n", stencil);
+        let with_stencil = |s: &str| splice(s, "// STENCIL", stencil);
         add!("fill", sh!("fill"), 1);
         add!("copy", sh!("copy"), 2);
         add!("divergence", sh!("divergence"), 7);
@@ -205,12 +261,12 @@ impl Pipes {
         add!("upsample_f1", sh!("upsample_f1"), 2);
         add!("pack_f1", sh!("pack_f1"), 2);
         add!("pack_v4", sh!("pack_v4"), 2);
-        add!("tile_mark", &sh!("tile_mark").replace("// SCENE_COMMON\n", scene_query), 8);
+        add!("tile_mark", &splice(sh!("tile_mark"), "// SCENE_COMMON", scene_query), 8);
         add!("coll_mask", &format!("{COLLIDER_WGSL}\n{}", sh!("coll_mask")), 2);
         add!("coll_advance", &format!("{COLLIDER_WGSL}\n{}", sh!("coll_advance")), 1);
         add!("tile_compact", sh!("tile_compact"), 5);
         add!("tile_args", sh!("tile_args"), 2);
-        add!("turbulence", sh!("turbulence"), 7);
+        add!("turbulence", &with_prelude(sh!("turbulence").to_string()), 7);
         // advection: every combination of culled / f16 velocity / f16 species
         let adv = |s: &str, flags: u32, vec_phi: bool| -> String {
             let hv = flags & V_HVEL != 0;
@@ -232,13 +288,18 @@ impl Pipes {
             } else {
                 ("ARR[ii]", "fn phi_at(i: u32) -> f32 { return phi[i]; }", "f32")
             };
-            s.replace("// SAMP_UU\n", &tp("uu", "f32", if hv { vload } else { "ARR[ii]" }))
-                .replace("// SAMP_VV\n", &tp("vv", "f32", if hv { vload } else { "ARR[ii]" }))
-                .replace("// SAMP_WW\n", &tp("ww", "f32", if hv { vload } else { "ARR[ii]" }))
-                .replace("// SAMP_PHI\n", &tp("phi", phi_ty, phi_load))
-                .replace("// SAMP_HAT\n", &tp("hat", phi_ty, "ARR[ii]"))
-                .replace("// PHI_AT\n", &format!("{phi_at}\n"))
-                .replace("// VELSAMPLE\n", vel)
+            let velocity = if hv { vload } else { "ARR[ii]" };
+            [
+                ("// SAMP_UU", tp("uu", "f32", velocity)),
+                ("// SAMP_VV", tp("vv", "f32", velocity)),
+                ("// SAMP_WW", tp("ww", "f32", velocity)),
+                ("// SAMP_PHI", tp("phi", phi_ty, phi_load)),
+                ("// SAMP_HAT", tp("hat", phi_ty, "ARR[ii]")),
+                ("// PHI_AT", phi_at.to_string()),
+                ("// VELSAMPLE", vel.to_string()),
+            ]
+            .iter()
+            .fold(s, |s, (marker, with)| splice(&s, marker, with))
         };
         let mut variants: Vec<(&'static str, u32, String, usize, &str)> = Vec::new();
         for flags in 0..8u32 {
@@ -249,18 +310,17 @@ impl Pipes {
             let base = if flags & V_CULL != 0 { cull_variant(&adv(sh!("advect_vel"), flags, false), 6, "axis") } else { adv(sh!("advect_vel"), flags, false) };
             variants.push(("advect_vel", flags, base, if flags & V_CULL != 0 { 7 } else { 6 }, ""));
         }
-        let cu = sh!("cell_update").replace("// SCENE_COMMON\n", scene_query);
+        let cu = splice(sh!("cell_update"), "// SCENE_COMMON", scene_query);
         variants.push(("cell_update", 0, cu.clone(), 10, ""));
         variants.push(("cell_update", V_CULL, cull_variant(&cu, 10, "cell"), 11, ""));
-        let fc = sh!("faces").replace("// SCENE_COMMON\n", scene);
+        let fc = splice(sh!("faces"), "// SCENE_COMMON", scene);
         variants.push(("faces", 0, fc.clone(), 11, ""));
         variants.push(("faces", V_CULL, cull_variant(&fc, 11, "faces"), 12, ""));
         variants.push(("copy_tiles4", V_CULL, cull_variant(sh!("copy_tiles4"), 2, "cell"), 3, ""));
         variants.push(("copy_tiles_f", V_CULL, cull_variant(sh!("copy_tiles_f"), 2, "axis"), 3, ""));
         for (base, flags, body, nbuf, _) in variants {
             let name: &'static str = if flags == 0 { base } else { leak(format!("{base}#{flags}")) };
-            names.insert((base, flags), name);
-            v.push((name, format!("{common}\n{body}"), nbuf));
+            v.push(KernelSource { name, base, flags, src: format!("{common}\n{body}"), nbuf });
         }
         add!("sum4", sh!("sum4"), 2);
         add!("scalar4", sh!("scalar4"), 2);
@@ -269,12 +329,7 @@ impl Pipes {
         add!("vorticity", sh!("vorticity"), 4);
         add!("confine", sh!("confine"), 7);
         add!("viscosity", sh!("viscosity"), 5);
-
-        let mut map = HashMap::new();
-        for (name, src, nbuf) in v {
-            map.insert(name, make_kernel(device, name, &src, nbuf));
-        }
-        Arc::new(Pipes { map, names })
+        v
     }
     /// Name of the variant of kernel `base` with the `V_*` `flags` (0 = the plain kernel).
     pub fn variant(&self, base: &'static str, flags: u32) -> &'static str {

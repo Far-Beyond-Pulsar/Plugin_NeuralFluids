@@ -20,3 +20,7 @@ nf_neural = { path = "../nf_neural", optional = true }
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "gif"], optional = true }
+
+[dev-dependencies]
+# The assembled kernels are validated without a device.
+naga = { version = "30", features = ["wgsl-in"] }

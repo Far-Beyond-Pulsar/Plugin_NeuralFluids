@@ -16,6 +16,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 mod real;
+/// The engine's capped log (`engine_fs::disk_budget::CappedLog`), compiled from its own file: it uses only `std`,
+/// and depending on `engine_fs` would put the engine's crates into this standalone workspace.
+#[path = "../../../../../../../../crates/core/engine_fs/src/disk_budget/capped_log.rs"]
+mod capped_log;
+
+/// Bytes per segment of `train_log.csv` (at most three segments are kept).
+const LOG_SEGMENT_BYTES: u64 = 8 << 20;
 
 struct Args {
     steps: usize,
@@ -205,7 +212,7 @@ fn main() {
     let mut chunk: Vec<Case> = Vec::new();
     let mut chunk_idx = 0u64;
     let mut best = f64::MAX;
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(a.out.join("train_log.csv")).unwrap();
+    let mut log = capped_log::CappedLog::open(a.out.join("train_log.csv"), LOG_SEGMENT_BYTES).unwrap();
     writeln!(log, "# step,lr,loss,sup,res,pol,secs").unwrap();
     let t0 = Instant::now();
     let mut acc = (LossOut::default(), 0usize);

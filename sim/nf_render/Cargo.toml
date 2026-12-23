@@ -8,3 +8,7 @@ nf_core = { path = "../nf_core" }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
 image = { workspace = true }
+
+[dev-dependencies]
+# The assembled kernels are validated without a device.
+naga = { version = "30", features = ["wgsl-in"] }

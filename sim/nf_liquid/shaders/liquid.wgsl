@@ -508,13 +508,9 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
 @group(0) @binding(1) var<storage, read_write> pos: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> vel: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> emits: array<Emit>;
-fn pcg(v: u32) -> u32 {
-  let s = v * 747796405u + 2891336453u;
-  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-  return (w >> 22u) ^ w;
-}
+//!use helio_prelude
 fn rnd(st: ptr<function, u32>) -> f32 {
-  *st = pcg(*st);
+  *st = helio_pcg(*st);
   return f32(*st >> 8u) * (1.0 / 16777216.0);
 }
 @compute @workgroup_size(64)
@@ -524,8 +520,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
   let slot = (p.d.y + j) % p.d.z;
   if (pos[slot].w >= 0.0) { return; }
   let e = emits[p.d.w];
-  var st = pcg(p.a.x * 2654435761u + j * 40503u + 12345u);
-  st = pcg(st ^ (p.d.w * 977u));
+  var st = helio_pcg(p.a.x * 2654435761u + j * 40503u + 12345u);
+  st = helio_pcg(st ^ (p.d.w * 977u));
   let kind = u32(e.a.x);
   var x = e.b.xyz;
   var v = e.d.xyz;

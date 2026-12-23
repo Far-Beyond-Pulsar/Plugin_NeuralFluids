@@ -655,3 +655,24 @@ pub fn mlp_eval_gpu(gpu: &Arc<Gpu>, weights: &MlpWeights, feats: &[f32]) -> Vec<
     let v: Vec<f32> = gpu.read(&o, n * 2);
     v.chunks(2).map(|c| [c[0], c[1]]).collect()
 }
+
+#[cfg(test)]
+mod shader_tests {
+    use super::*;
+
+    fn validate(name: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+
+    /// Every module the renderer and the network parity check compile.
+    #[test]
+    fn every_module_validates() {
+        validate("render", &format!("{MLP_WGSL}\n{RENDER_WGSL}"));
+        validate("prep", PREP_WGSL);
+        validate("liquid", LIQUID_WGSL);
+        validate("mlp test", &format!("{MLP_WGSL}\n{MLP_TEST_WGSL}"));
+    }
+}
