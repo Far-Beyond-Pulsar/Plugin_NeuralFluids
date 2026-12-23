@@ -145,7 +145,6 @@ pub const NEURAL_FLUIDS_OBSTACLE_ROWS: helio_core::BufferContract<
 > =
     helio_core::BufferContract::new(NEURAL_FLUIDS_OBSTACLES);
 
-#[cfg(test)]
 pub(crate) const MARCH_SHADER: &str = include_str!("../shaders/neural_fluids_march.wgsl");
 #[cfg(test)]
 pub(crate) const MLP_SHADER: &str = include_str!("../shaders/neural_fluids_mlp.wgsl");

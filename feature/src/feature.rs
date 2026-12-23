@@ -41,12 +41,14 @@ impl Feature for NeuralFluidsFeature {
                     let has_reprojection = history::request(build, Need::Reprojection)?;
                     let input = color::current(build.env);
                     let alias = color::alias(build.env);
-                    let pass = NeuralFluidsPass::new(
-                        build.env.device,
-                        build.env.scene_format(),
-                        settings,
-                        has_reprojection,
-                    )
+                    let format = build.env.scene_format();
+                    let traced = helio_light_api::shadows_traced(build.env);
+                    let (device, queue) = (build.env.device, build.env.queue);
+                    let pass = if traced {
+                        NeuralFluidsPass::traced(device, queue, format, settings, has_reprojection)
+                    } else {
+                        NeuralFluidsPass::new(device, format, settings, has_reprojection)
+                    }
                     .with_color_input(input, alias);
                     build.graph.add_pass(Box::new(pass));
                     color::advance_aliasing(build.env, NEURAL_FLUIDS_HDR, input);

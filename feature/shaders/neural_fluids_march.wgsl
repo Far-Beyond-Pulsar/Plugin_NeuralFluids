@@ -3,6 +3,7 @@
 //!use shadow_atlas
 //!use shadow_lookup
 //!use shadow_visibility
+//!use neural_fluids_shadows
 //!use neural_fluids_mlp
 //!use neural_fluids_volume_row
 
@@ -66,10 +67,7 @@ struct Resolved {
 @group(0) @binding(1) var<uniform> g: NeuralFluidsGlobals;
 @group(0) @binding(2) var<uniform> mlp: MlpWeights;
 @group(0) @binding(3) var<storage, read> lights: array<GpuLight>;
-@group(0) @binding(4) var<storage, read> shadow_matrices: array<LightMatrix>;
-@group(0) @binding(5) var shadow_atlas: texture_depth_2d_array;
-@group(0) @binding(6) var static_shadow_atlas: texture_depth_2d_array;
-@group(0) @binding(7) var shadow_samp: sampler_comparison;
+// 4 to 7: the shadow maps, where they cut the lights (`shadowed`).
 @group(0) @binding(8) var scene_depth: texture_depth_2d;
 @group(0) @binding(9) var<storage, read> volume_rows: array<VolumeRow>;
 @group(0) @binding(10) var<storage, read_write> resolved: Resolved;
@@ -272,19 +270,6 @@ fn encode_inputs(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, rho: f32, alph
     return f;
 }
 
-// ── Lights ───────────────────────────────────────────────────────────────────
-
-fn shadowed(light: GpuLight, p: vec3<f32>) -> f32 {
-    if textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
-    let eye = cameras[0].position_near.xyz;
-    let face = shadow_map_face(light, p, eye);
-    if face >= arrayLength(&shadow_matrices) { return 1.0; }
-    let q = shadow_map_query_point(light, face, p, 1.5, 0.02);
-    let proj = shadow_project(shadow_matrices[face].mat, q);
-    if !proj.valid { return 1.0; }
-    return shadow_map_lit(shadow_atlas, static_shadow_atlas, shadow_samp, proj.uv, face, proj.depth);
-}
-
 // ── March ────────────────────────────────────────────────────────────────────
 
 struct Ray {
@@ -342,6 +327,16 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
     var ms = vec2<f32>(0.0);
     var ms_valid = false;
     var since = 0u;
+    // The lights' shadows are tested once every `hold` steps, in the middle of
+    // them; which steps those are is the pixel's and the frame's own.
+    let hold = shadow_hold(steps);
+    let lead = min(u32(fract(jitter * 61.0) * f32(hold)), hold - 1u);
+    var station = NONE;
+    var station_pos = vec3<f32>(0.0);
+    var sun_tested = false;
+    var sun_visible = vec3<f32>(0.0);
+    var lamps_tested = 0u;
+    var lamp_visible: array<vec3<f32>, 4>;
 
     for (var i = 0u; i < MAX_STEPS; i++) {
         if i >= steps || ray.transmittance < OPAQUE { break; }
@@ -356,18 +351,30 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
         // What this step takes from the ray, and so scatters or emits.
         let taken = ray.transmittance * (1.0 - keep);
 
+        if station != (i + lead) / hold {
+            station = (i + lead) / hold;
+            let middle = f32(station * hold) - f32(lead) + 0.5 * f32(hold - 1u);
+            station_pos = ray.origin + ray.dir * clamp(t0 + (middle + jitter) * dt, t0, t1);
+            sun_tested = false;
+            lamps_tested = 0u;
+        }
+
         var light = vec3<f32>(0.0);
         if has_sun {
-            let visible = shadowed(sun, pos);
-            if visible > 0.0 {
-                light = albedo * sun_radiance * (sun_phase * visible * self_transmittance(slot, band, p, uvw));
+            if !sun_tested {
+                sun_tested = true;
+                sun_visible = shadowed(sun, station_pos);
+            }
+            let visible = sun_visible;
+            if any(visible > vec3<f32>(0.0)) {
+                light = albedo * sun_radiance * visible * (sun_phase * self_transmittance(slot, band, p, uvw));
                 if v.albedo.w > 0.0 && alpha > 1e-5 && taken > 1e-6 {
                     if !ms_valid || since >= interval {
                         ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, dot(to_sun, -ray.dir)));
                         ms_valid = true;
                         since = 0u;
                     }
-                    light += (albedo * ms.x + albedo * albedo * ms.y) * sun_radiance * (v.albedo.w * visible);
+                    light += (albedo * ms.x + albedo * albedo * ms.y) * sun_radiance * visible * v.albedo.w;
                 }
             }
         }
@@ -377,7 +384,11 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             let arrival = light_arrival(l, pos);
             if max(arrival.radiance.x, max(arrival.radiance.y, arrival.radiance.z)) <= 0.0 { continue; }
             let phase = helio_hg_phase(dot(ray.dir, arrival.L), aniso);
-            light += albedo * arrival.radiance * (intensity * phase * shadowed(l, pos));
+            if (lamps_tested & (1u << k)) == 0u {
+                lamps_tested |= 1u << k;
+                lamp_visible[k] = shadowed(l, station_pos);
+            }
+            light += albedo * arrival.radiance * lamp_visible[k] * (intensity * phase);
         }
         // Emission is per metre: what is emitted over the part of the step the medium lets out.
         let emitted = v.emission.rgb * (ray.transmittance * rho * dt);

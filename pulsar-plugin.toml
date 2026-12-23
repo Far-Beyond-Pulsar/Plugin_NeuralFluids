@@ -7,10 +7,14 @@ enabled_by_default = true
 provides = [
   { id = "pulsar.neural_fluids.rows", kind = "buffer", members = ["neural_fluids_volumes", "neural_fluids_obstacles"] },
 ]
-# Optional: without the lights the volumes are lit by nothing and only dim and emit.
+# Optional: without the lights the volumes are lit by nothing and only dim and
+# emit. The meshes' ray rows and the materials' cut-outs are what shadows them
+# where the frame is ray traced.
 requires = [
   { id = "pulsar.lights.rows", optional = true },
   { id = "pulsar.lights.api", optional = true },
+  { id = "pulsar.meshes.api", optional = true },
+  { id = "pulsar.materials.api", optional = true },
 ]
 
 root = "neural_fluids_plugin"
