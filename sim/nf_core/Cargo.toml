@@ -16,6 +16,6 @@ default = ["standalone"]
 standalone = ["dep:pollster"]
 
 [dependencies]
-wgpu = "30"
+wgpu = "31"
 pollster = { version = "0.4", optional = true }
 bytemuck = { version = "1", features = ["derive"] }

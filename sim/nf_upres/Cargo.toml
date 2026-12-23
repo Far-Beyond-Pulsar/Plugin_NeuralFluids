@@ -22,7 +22,7 @@ gen = ["dep:nf_solver"]
 
 [dev-dependencies]
 # The assembled kernels are validated without a device.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 
 [[bin]]
 name = "upres_gen_pairs"
