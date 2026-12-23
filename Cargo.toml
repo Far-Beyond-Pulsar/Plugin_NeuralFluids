@@ -38,6 +38,7 @@ ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
 pulsar_scenedb = { workspace = true }
+pulsar_scene_model = { workspace = true }
 pulsar_world_registry = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness and
 # physics, whose colliders' collision sources the join places.
