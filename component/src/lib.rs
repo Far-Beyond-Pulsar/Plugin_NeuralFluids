@@ -6,6 +6,7 @@
 //!   authored value and the plugin's row join places at the owner.
 //! - The plugin's Helio feature ([`render_features`]) and scene rows
 //!   ([`register_columns`], [`derivation`]).
+//! - The migration of levels saved with neural fog ([`records`]).
 //!
 //! This crate registers nothing itself: the plugin's root crate
 //! (`neural_fluids_plugin`) does.
@@ -16,5 +17,6 @@ mod rows;
 pub use rows::*;
 
 pub mod component;
+pub mod records;
 
 pub use component::*;
