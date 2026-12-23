@@ -3,9 +3,9 @@
 use super::*;
 
 use engine_fs::virtual_fs;
-use helio_pass_neural_fluids::NeuralFluidsSimRow;
 use helio_pass_neural_fluids::presets::VolumeKind;
 use helio_pass_neural_fluids::shapes::{ShapeFiles, ShapeSource};
+use helio_pass_neural_fluids::NeuralFluidsSimRow;
 use std::path::PathBuf;
 
 impl DensityPreset {
@@ -36,9 +36,15 @@ impl FluidVolumeComponent {
         let liquid = match self.density_source {
             DensitySource::Simulated => false,
             DensitySource::Liquid => true,
-            DensitySource::Preset | DensitySource::VolumeFile => return NeuralFluidsSimRow::default(),
+            DensitySource::Preset | DensitySource::VolumeFile => {
+                return NeuralFluidsSimRow::default()
+            }
         };
-        let density = if liquid { self.liquid_density.max(1.0) } else { self.gas_density.max(0.01) };
+        let density = if liquid {
+            self.liquid_density.max(1.0)
+        } else {
+            self.gas_density.max(0.01)
+        };
         let [x, y, z] = self.emitter_position.map(|v| v.clamp(-1.0, 1.0));
         let [vx, vy, vz] = self.emitter_velocity;
         NeuralFluidsSimRow {
@@ -48,7 +54,16 @@ impl FluidVolumeComponent {
                 self.dissipation.max(0.0),
                 self.vorticity.max(0.0),
             ],
-            emitter: [x, y, z, if self.emitter_enabled { self.emitter_radius.max(0.0) } else { 0.0 }],
+            emitter: [
+                x,
+                y,
+                z,
+                if self.emitter_enabled {
+                    self.emitter_radius.max(0.0)
+                } else {
+                    0.0
+                },
+            ],
             emitter_velocity: [vx, vy, vz, self.emitter_rate.max(0.0)],
             domain: [
                 self.initial_fill.clamp(0.0, 1.0),
