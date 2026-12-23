@@ -52,8 +52,9 @@ fn cs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         if clip.w > 0.0 {
             let raster_uv = helio_ndc_to_uv(clip.xy / clip.w);
             let previous = history_reproject(reprojection, raster_uv, clip.z / clip.w);
-            // The motion of the point, applied to this unjittered grid.
-            let history_uv = uv + (previous.xy - raster_uv);
+            // The motion of the point without the jitter's step, applied to
+            // this unjittered grid: a still pixel reads itself.
+            let history_uv = uv + (history_unjittered(reprojection, previous.xy) - raster_uv);
             if previous.z > 0.0 && all(history_uv >= vec2<f32>(0.0)) && all(history_uv <= vec2<f32>(1.0)) {
                 let h = textureSampleLevel(history, linear_samp, history_uv, 0.0);
                 result = mix(clamp(h, low, high), c, params.blend);
