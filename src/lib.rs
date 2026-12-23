@@ -24,6 +24,8 @@ pub use neural_fluids_component;
 #[cfg(feature = "editor")]
 pub use neural_fluids_editor;
 
+#[cfg(feature = "gpu")]
+mod rendering;
 pub mod runtime;
 
 #[cfg(feature = "editor")]

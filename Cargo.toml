@@ -6,22 +6,31 @@ publish = false
 description = "Neural Fluids (`pulsar.neural_fluids`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`)"
 
 [features]
+default = ["gpu"]
+# What draws the plugin's components. A dedicated server builds the plugin
+# without it: the components are there, with nothing to show them.
+gpu = [
+    "dep:helio-pass-neural-fluids",
+    "dep:helio",
+    "neural_fluids_component/gpu",
+    "engine_backend/render",
+]
 # The plugin as a library of its own, loaded by the editor from plugins/editor:
 # cargo build -p <this package> --release --features dll
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # The editor's registrations (the environment mixer's entry). A game links the
 # root without it, so it takes no editor dependency.
-editor = ["dep:neural_fluids_editor", "dep:ui_level_editor"]
+editor = ["gpu", "dep:neural_fluids_editor", "dep:ui_level_editor"]
 
 [dependencies]
 plugin_editor_api = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
-neural_fluids_component = { workspace = true }
-helio-pass-neural-fluids = { workspace = true }
-helio = { workspace = true }
+neural_fluids_component = { path = "component", default-features = false }
+helio-pass-neural-fluids = { workspace = true, optional = true }
+helio = { workspace = true, optional = true }
 pulsar_settings = { workspace = true }
 neural_fluids_editor = { workspace = true, optional = true }
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
 ui_level_editor = { workspace = true, optional = true }
 
