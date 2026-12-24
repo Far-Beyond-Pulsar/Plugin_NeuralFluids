@@ -286,6 +286,7 @@ impl ShapeCache {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         for (slot, key) in keys.iter().enumerate() {
             let Some(held) = self.held.get_mut(key) else {
