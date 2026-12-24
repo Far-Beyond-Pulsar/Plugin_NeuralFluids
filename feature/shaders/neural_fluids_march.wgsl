@@ -362,8 +362,11 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             }
             light += albedo * arrival.radiance * lamp_visible[k] * (intensity * phase);
         }
-        // Emission is per metre: what is emitted over the part of the step the medium lets out.
-        let emitted = v.emission.rgb * (ray.transmittance * rho * dt);
+        // Emission is per metre: what is emitted over the step, less what the
+        // rest of the step takes of it.
+        let depth = sigma * dt;
+        let let_out = select(1.0 - 0.5 * depth, (1.0 - keep) / depth, depth > 1e-3);
+        let emitted = v.emission.rgb * (ray.transmittance * rho * dt * let_out);
         let add = light * taken + emitted;
         ray.scatter += add;
         let lum = luminance(add) + 1e-6 * taken;
