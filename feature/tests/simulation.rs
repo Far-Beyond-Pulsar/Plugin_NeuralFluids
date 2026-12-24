@@ -14,6 +14,7 @@ use helio_core::{
     BufferHandle, BufferKey, GpuCameraUniforms, PassContext, RenderPass, ResourceKey,
     SceneBufferProjection, SceneInput,
 };
+use helio_frame_api::air_light;
 use helio_frame_api::collision::{shape, PlacedCollider};
 use helio_frame_api::media::{FrameMedia, MediaLayer};
 use helio_pass_neural_fluids::{
@@ -207,6 +208,48 @@ fn sphere(centre: Vec3, radius: f32) -> PlacedCollider {
     }
 }
 
+/// Stands for the frame's light in the air: the same everywhere.
+struct EvenAirLight(wgpu::TextureView);
+
+impl EvenAirLight {
+    /// `light` in powers of two (its halves' exponents alone).
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, light: [f32; 3]) -> Self {
+        use wgpu::util::DeviceExt;
+        let [r, g, b] = light.map(|c| ((c.log2() as i32 + 15) as u16) << 10);
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("even air light"),
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: air_light::FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&[r, g, b, 0]),
+        );
+        Self(texture.create_view(&Default::default()))
+    }
+}
+
+impl RenderPass for EvenAirLight {
+    fn name(&self) -> &'static str {
+        "EvenAirLight"
+    }
+    fn writes(&self) -> &'static [&'static str] {
+        &[air_light::VOLUME]
+    }
+    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+        frame.write_texture_binding(air_light::VOLUME, &self.0, "EvenAirLight");
+    }
+    fn execute(&mut self, _: &mut PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+}
+
 /// What the colliders did to a solver's grid.
 struct Walls {
     dims: [usize; 3],
@@ -294,6 +337,17 @@ impl Harness {
         rows: &[NeuralFluidsVolumeRow],
         obstacles: &[PlacedCollider],
     ) -> Harness {
+        Self::lit(device, queue, rows, obstacles, None)
+    }
+
+    /// A harness whose air holds the light `air_light` everywhere.
+    fn lit(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        rows: &[NeuralFluidsVolumeRow],
+        obstacles: &[PlacedCollider],
+        air_light: Option<[f32; 3]>,
+    ) -> Harness {
         let eye = Vec3::new(0.0, 1.0, 4.6);
         let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 1.0, 0.0), Vec3::Y);
         let proj = helio_core::depth::perspective(0.75, WIDTH as f32 / HEIGHT as f32, 0.1);
@@ -332,7 +386,13 @@ impl Harness {
         };
         let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
         graph.add_pass(Box::new(Sky));
-        graph.add_pass(Box::new(NeuralFluidsPass::new(&device, settings, false)));
+        let air = air_light.map(|light| {
+            graph.add_pass(Box::new(EvenAirLight::new(&device, &queue, light)));
+            air_light::VOLUME
+        });
+        graph.add_pass(Box::new(
+            NeuralFluidsPass::new(&device, settings, false).with_air_light(air),
+        ));
         let media = FrameMedia {
             layers: vec![MediaLayer {
                 colour: NEURAL_FLUIDS_LAYER,
@@ -473,6 +533,12 @@ impl Harness {
             self.frame(0.0);
         }
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// The frame's colours, row by row.
+    fn image(&self) -> Vec<[f32; 4]> {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.read(&self.output)
     }
 
     /// The band of row 0: `SIDE^3` densities, x fastest.
@@ -1002,4 +1068,69 @@ fn a_collider_outside_adds_nothing_and_runs_are_identical() {
     println!("20 moving colliders, two runs: {} solid cells each", a.solids());
     assert_eq!(a.count, 20);
     assert!(a.labels == b.labels && a.solid == b.solid && a.velocity == b.velocity && a_band == b_band, "two runs are identical");
+}
+
+/// The frame of a still puff of `albedo` that hides what is behind it and
+/// glows with nothing, in air that holds the light `light`.
+fn puff(albedo: f32, light: [f32; 3]) -> Option<Vec<[f32; 4]>> {
+    let (device, queue) = gpu()?;
+    let shape = helio_pass_neural_fluids::shapes::register(
+        helio_pass_neural_fluids::shapes::ShapeSource::Preset {
+            kind: helio_pass_neural_fluids::presets::VolumeKind::Blobs,
+            seed: 0,
+        },
+    );
+    let row = NeuralFluidsVolumeRow {
+        density: 12.0,
+        albedo: [albedo, albedo, albedo, 1.0],
+        emission: [0.0; 4],
+        ..volume(Vec3::Y, Vec3::ONE, shape, Default::default())
+    };
+    let mut h = Harness::lit(device, queue, &[row], &[], Some(light));
+    let started = std::time::Instant::now();
+    while h.pass().is_quiet() {
+        assert!(started.elapsed().as_secs() < 300, "the shape never came");
+        h.frame(0.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The march's jitter averaged over the frames.
+    for _ in 0..12 {
+        h.frame(0.0);
+    }
+    h.save_png(&format!("puff_{albedo}"));
+    Some(h.image())
+}
+
+/// The white furnace: smoke that absorbs nothing, in air that holds the same
+/// light from all sides, looks like that light as far as it hides what is
+/// behind it. Smoke that absorbs all of it stays black, and grey smoke lies
+/// between, darker than its albedo of that light where it is deep.
+#[test]
+fn smoke_under_an_even_light_looks_like_that_light() {
+    const LIGHT: [f32; 3] = [0.5, 1.0, 2.0];
+    let Some(black) = puff(0.0, LIGHT) else {
+        return;
+    };
+    let [white, grey] = [1.0, 0.5].map(|albedo| puff(albedo, LIGHT).expect("a device"));
+    // Black smoke shows what comes through it alone; the corner lies beside it.
+    let behind = black[0];
+    let (mut hidden, mut deep) = (0, 0.0_f32);
+    for ((black, white), grey) in black.iter().zip(&white).zip(&grey) {
+        let through = black[0] / behind[0];
+        for c in 0..3 {
+            let want = LIGHT[c] * (1.0 - through);
+            let seen = white[c] - black[c];
+            assert!(
+                (seen - want).abs() < 0.03 * LIGHT[c],
+                "channel {c}: {seen}, want {want} ({through} shows through)"
+            );
+        }
+        if through < 0.02 {
+            hidden += 1;
+            deep += (grey[1] - black[1]) / LIGHT[1];
+        }
+    }
+    assert!(hidden > 2000, "{hidden} pixels of smoke");
+    let deep = deep / hidden as f32;
+    assert!((0.1..0.45).contains(&deep), "grey smoke shows {deep} of the light");
 }

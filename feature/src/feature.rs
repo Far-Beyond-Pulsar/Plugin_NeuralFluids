@@ -4,7 +4,7 @@
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::history::{self, Need};
-use helio_frame_api::{media, FrameNode, Slot};
+use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::{
     NeuralFluidsPass, NeuralFluidsSettings, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO,
@@ -42,6 +42,7 @@ impl Feature for NeuralFluidsFeature {
                         return Ok(());
                     }
                     let has_reprojection = history::request(build, Need::Reprojection)?;
+                    let air_light = air_light::request(build, &[NEURAL_FLUIDS_VOLUMES])?;
                     let traced = helio_light_api::shadows_traced(build.env);
                     let (device, queue) = (build.env.device, build.env.queue);
                     let pass = if traced {
@@ -49,7 +50,9 @@ impl Feature for NeuralFluidsFeature {
                     } else {
                         NeuralFluidsPass::new(device, settings, has_reprojection)
                     };
-                    build.graph.add_pass(Box::new(pass));
+                    build
+                        .graph
+                        .add_pass(Box::new(pass.with_air_light(air_light)));
                     media::publish_layer(
                         build.env,
                         media::MediaLayer {

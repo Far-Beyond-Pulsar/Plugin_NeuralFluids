@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use frame_media
+//!use frame_air_light
 //!use light_list
 //!use shadow_atlas
 //!use shadow_lookup
@@ -16,7 +17,10 @@
 // its multiple scattering comes from the frozen network, which sees the same
 // twelve probes it was trained on: it works in units of the volume's largest
 // side, so a cube reads exactly as in training. Point and spot lights give
-// single scattering only (the network was trained on one distant light).
+// single scattering only (the network was trained on one distant light). What
+// arrives from all sides (the sky, the scene's bounce) is the frame's
+// `air_light`, dimmed by what the volume absorbs of it on the way in
+// (`surroundings_reaching`).
 //
 // Every loop has a constant bound.
 
@@ -79,6 +83,8 @@ struct Resolved {
 @group(0) @binding(14) var out_info: texture_storage_2d<rgba16float, write>;
 // The simulated volumes' density (bands stacked along z like the atlas).
 @group(0) @binding(15) var sim_density: texture_3d<f32>;
+// The light the air holds from all sides, one dark cell without any.
+@group(0) @binding(16) var air_light: texture_3d<f32>;
 
 // ── Resolve: the sun, and each volume's local lights ─────────────────────────
 
@@ -242,6 +248,38 @@ fn self_transmittance(slot: u32, band: u32, p: Probes, uvw: vec3<f32>) -> f32 {
     return exp(-min(tau * p.sigma_t * seg, 60.0));
 }
 
+// The share of an even light around the volume that reaches `uvw`: four wide
+// cones (a tetrahedron's directions), each of three coarse probes, longer and
+// coarser the farther out. What a medium scatters is not lost to an even
+// light, only what it absorbs, so the way out counts as much shorter the
+// higher the albedo `alpha`: the similarity relation's
+// sqrt((1 - alpha) (1 - alpha g)) (van de Hulst), 0 for a medium that absorbs
+// nothing, which under an even light looks like that light.
+fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha: f32, g_aniso: f32) -> f32 {
+    let absorbed = sqrt(max((1.0 - alpha) * (1.0 - alpha * g_aniso), 0.0)) * p.sigma_t;
+    if absorbed <= 1e-4 { return 1.0; }
+    let inside = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0));
+    var sum = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let turn = vec3<f32>(select(1.0, -1.0, k == 1u || k == 2u), select(1.0, -1.0, k == 1u || k == 3u),
+            select(1.0, -1.0, k == 2u || k == 3u)) * 0.57735027;
+        let d = p.wi * turn.x + p.a0 * turn.y + p.a1 * turn.z;
+        let reach = exit_units(inside, d);
+        var from_here = 0.0;
+        var to = 0.1;
+        var depth = 0.0;
+        for (var j = 0u; j < 3u; j++) {
+            // The part of the probe's stretch inside the box.
+            let part = clamp(reach - from_here, 0.0, to - from_here);
+            depth += part * shape_at(slot, band, inside + d * (from_here + 0.5 * part), 3.0 + f32(j));
+            from_here = to;
+            to *= 3.0;
+        }
+        sum += exp(-min(depth * absorbed, 60.0));
+    }
+    return sum / 4.0;
+}
+
 // The network's twelve inputs (`weights` mirrors them in its tests): four
 // light-ward transmittances, two ambient-occlusion shells, then the local
 // density, albedo, extinction, anisotropy, phase angle and near-field step.
@@ -274,6 +312,8 @@ fn encode_inputs(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, rho: f32, alph
 // ── March ────────────────────────────────────────────────────────────────────
 
 struct Ray {
+    // The unjittered screen position.
+    uv: vec2<f32>,
     origin: vec3<f32>,
     dir: vec3<f32>,
     scatter: vec3<f32>,
@@ -328,14 +368,17 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
     var ms = vec2<f32>(0.0);
     var ms_valid = false;
     var since = 0u;
-    // The lights' shadows are tested once every `hold` steps, in the middle of
-    // them; which steps those are is the pixel's and the frame's own.
+    // The surroundings' light is read and the lights' shadows are tested once
+    // every `hold` steps, in the middle of them; which steps those are is the
+    // pixel's and the frame's own.
     let hold = shadow_hold(steps);
     let lead = min(u32(fract(jitter * 61.0) * f32(hold)), hold - 1u);
     var station = NONE;
     var station_pos = vec3<f32>(0.0);
     var sun_tested = false;
     var sun_visible = vec3<f32>(0.0);
+    var surroundings = vec3<f32>(0.0);
+    let depth_per_metre = dot(ray.dir, normalize(cameras[0].forward_far.xyz));
     var lamps_tested = 0u;
     var lamp_visible: array<vec3<f32>, 4>;
 
@@ -358,9 +401,12 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             station_pos = ray.origin + ray.dir * clamp(t0 + (middle + jitter) * dt, t0, t1);
             sun_tested = false;
             lamps_tested = 0u;
+            let station_t = dot(station_pos - ray.origin, ray.dir);
+            surroundings = air_light_at(air_light, linear_samp, ray.uv, station_t * depth_per_metre)
+                * surroundings_reaching(slot, band, p, volume_uvw(v, station_pos), alpha, aniso);
         }
 
-        var light = vec3<f32>(0.0);
+        var light = albedo * surroundings * intensity;
         if has_sun {
             if !sun_tested {
                 sun_tested = true;
@@ -368,7 +414,7 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             }
             let visible = sun_visible;
             if any(visible > vec3<f32>(0.0)) {
-                light = albedo * sun_radiance * visible * (sun_phase * self_transmittance(slot, band, p, uvw));
+                light += albedo * sun_radiance * visible * (sun_phase * self_transmittance(slot, band, p, uvw));
                 if v.albedo.w > 0.0 && alpha > 1e-5 && taken > 1e-6 {
                     if !ms_valid || since >= interval {
                         ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, dot(to_sun, -ray.dir)));
@@ -418,6 +464,7 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>) {
     let eye = cameras[0].position_near.xyz;
     let ndc = helio_uv_to_ndc(uv) + cameras[0].jitter_frame.xy;
     let far_point = cameras[0].view_proj_inv * vec4<f32>(ndc, 0.0, 1.0);
+    ray.uv = uv;
     ray.origin = eye;
     ray.dir = normalize(far_point.xyz - far_point.w * eye);
     ray.scatter = vec3<f32>(0.0);
