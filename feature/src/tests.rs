@@ -40,7 +40,10 @@ fn shader_bounds_match_the_crate() {
         ("MAX_LIGHT_SCAN", crate::MAX_LIGHT_SCAN),
     ] {
         let line = format!("const {name}: u32 = {value}u;");
-        assert!(crate::MARCH_SHADER.contains(&line), "missing `{line}`");
+        assert!(
+            crate::MARCH_SHADER.contains(&line) || crate::DENSITY_SNIPPET.source.contains(&line),
+            "missing `{line}`"
+        );
     }
 }
 
@@ -111,6 +114,14 @@ fn the_shaders_validate() {
 }
 
 #[test]
+fn the_shadow_shader_validates() {
+    validates(
+        include_str!("../shaders/neural_fluids_shadow.wgsl"),
+        &crate::density::SHADOW_SNIPPETS,
+    );
+}
+
+#[test]
 fn the_band_shader_validates() {
     validates(include_str!("../shaders/neural_fluids_band.wgsl"), &[]);
 }
@@ -133,7 +144,7 @@ fn the_collider_gather_validates_and_its_records_are_the_solvers() {
 }
 
 #[test]
-fn sim_constants_match_the_march() {
+fn sim_constants_match_the_shaders() {
     for line in [
         format!("const MAX_SIM_VOLUMES: u32 = {}u;", crate::MAX_SIM_VOLUMES),
         format!(
@@ -145,7 +156,10 @@ fn sim_constants_match_the_march() {
             crate::LIQUID_SHAPE_KEY
         ),
     ] {
-        assert!(crate::MARCH_SHADER.contains(&line), "missing `{line}`");
+        assert!(
+            crate::DENSITY_SNIPPET.source.contains(&line),
+            "missing `{line}`"
+        );
     }
 }
 

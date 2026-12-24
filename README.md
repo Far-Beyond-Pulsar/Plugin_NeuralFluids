@@ -274,6 +274,13 @@ flowchart LR
   R --> M
   A --> M
   B --> M
+  R --> W
+  A --> W
+  B --> W
+  subgraph Early [Density pass, before the lighting]
+    W[each volume drawn into<br/>the frame's map of the sun]
+  end
+  W -->|shadow on ground, glass, fog,<br/>and the other volumes| F[whatever the sun lights]
   subgraph Pass [Neural fluids pass, media slot]
     V[resolve<br/>sun + lamps per volume] --> M[march<br/>reduced resolution]
     M --> T[temporal<br/>reproject + clamp]
@@ -289,7 +296,7 @@ Along each camera ray, inside each box (nearest first, at most 4 per pixel):
 ```mermaid
 flowchart TD
   P[step: read density] -->|empty| P
-  P --> Q[sun: shadow map or ray, then 4 samples<br/>of the volume's own shadow]
+  P --> Q[sun: shadow map or ray, the clouds and<br/>other volumes, then 4 samples<br/>of the volume's own shadow]
   Q --> N{network due?}
   N -->|yes| E[8 probes + local values<br/>→ 12 inputs → MLP → w1, w2]
   N -->|no| U[reuse last w1, w2]
@@ -380,7 +387,8 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - One sun. The light from all sides (the sky's, and with GI the scene's bounce: Helio's `air_light`) is single
   scattering, dimmed only by what the volume itself absorbs of it.
 - Lamps give single scattering only (the network was trained for one distant light).
-- Volumes do not shadow each other or the scene's surfaces.
+- Volumes shadow each other and the scene from the sun alone, not from lamps, and the ground only in a level with an
+  atmosphere. Two volumes on one line of sunlight count as one spread between them for what stands in the gap.
 - Where the frame is ray traced there are no shadow maps: the meshes' shadows in a volume are
   rays, at 8 places along each camera ray a light (the maps: every step), smoothed over frames.
 - A pixel's smoke has one distance. Glass inside it takes the smoke before it as if the smoke were even.

@@ -3,6 +3,8 @@
 //!
 //! - [`NeuralFluidsVolumeRow`]: the row the march reads (this crate owns its
 //!   layout; the component crate asserts its source row matches).
+//! - [`NeuralFluidsDensityPass`]: the volumes' density for the frame (shapes
+//!   and simulations) and the shadow it casts, before anything lights.
 //! - [`NeuralFluidsPass`]: resolve, march (reduced resolution), temporal.
 //!   Its picture is a layer of the frame's media (`helio_frame_api::media`),
 //!   which the media composite puts over the scene colour.
@@ -10,6 +12,7 @@
 //!   made on a worker and kept in one 3D atlas of the shapes in use.
 //! - [`weights`]: the network, with the CPU evaluation the shader mirrors.
 
+mod density;
 pub mod feature;
 mod pass;
 pub mod presets;
@@ -21,6 +24,9 @@ pub mod shapes;
 pub mod volume;
 pub mod weights;
 
+pub use density::{
+    NeuralFluidsDensityPass, DENSITY_BANDS, DENSITY_FRAME, DENSITY_KEYS, DENSITY_SHAPES,
+};
 pub use feature::NeuralFluidsFeature;
 pub use pass::NeuralFluidsPass;
 pub use settings::{NeuralFluidsSettings, NEURAL_FLUIDS};
@@ -159,6 +165,10 @@ pub const MLP_SNIPPET: helio_core::shader::ShaderSnippet =
 /// The volume row's layout, included by both the march and the simulation.
 pub const VOLUME_ROW_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use neural_fluids_volume_row", "../shaders/neural_fluids_volume_row.wgsl");
+
+/// The volumes' density in a shader, included by the march and the shadow.
+pub const DENSITY_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use neural_fluids_density", "../shaders/neural_fluids_density.wgsl");
 
 #[cfg(test)]
 mod tests;
