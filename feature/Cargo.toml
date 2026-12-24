@@ -34,6 +34,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 helio-pass-media-composite = { workspace = true }
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 png = { workspace = true }
 pollster = "=0.4.0"

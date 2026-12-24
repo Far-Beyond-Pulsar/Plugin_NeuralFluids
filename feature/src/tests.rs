@@ -377,6 +377,7 @@ fn a_still_view_reads_its_history_unblurred() {
                     format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 Default::default(),
                 texels,
@@ -418,6 +419,7 @@ fn a_still_view_reads_its_history_unblurred() {
         format: wgpu::TextureFormat::Rgba32Float,
         usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let out_view = out.create_view(&Default::default());
     let entries = [
