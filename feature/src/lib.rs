@@ -8,6 +8,8 @@
 //! - [`NeuralFluidsPass`]: resolve, march (reduced resolution), temporal.
 //!   Its picture is a layer of the frame's media (`helio_frame_api::media`),
 //!   which the media composite puts over the scene colour.
+//! - [`rays`]: the same medium on the frame's ray streams, for a consumer
+//!   whose rays cross media (the reference path tracer).
 //! - [`shapes`]: the density shapes (procedural presets and `.vol` files),
 //!   made on a worker and kept in one 3D atlas of the shapes in use.
 //! - [`weights`]: the network, with the CPU evaluation the shader mirrors.
@@ -18,6 +20,7 @@ mod pass;
 pub mod presets;
 mod rng;
 pub mod sim;
+pub mod rays;
 pub mod scene_rows;
 pub mod settings;
 pub mod shapes;

@@ -18,6 +18,10 @@ use helio_frame_api::air_light;
 use helio_frame_api::collision::{shape, PlacedCollider};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media::{FrameMedia, MediaLayer};
+use helio_frame_api::rays::stream::{
+    RayClass, SceneHit, SceneRay, Stream, StreamBuffers, TracerId,
+};
+use helio_pass_neural_fluids::rays::NeuralFluidsRaysPass;
 use helio_pass_neural_fluids::{
     NeuralFluidsDensityPass, NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
     NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO, NEURAL_FLUIDS_OBSTACLES,
@@ -356,8 +360,10 @@ impl RenderPass for Sun {
 }
 
 /// What a harness's scene holds beside its volumes.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Light {
+    /// Rays that cross the media, traced each frame.
+    rays: Vec<SceneRay>,
     /// The light the air holds, everywhere.
     air: Option<[f32; 3]>,
     /// The way to the sun whose low media maps the volumes draw into.
@@ -442,7 +448,47 @@ struct Harness {
     /// The obstacle rows' content generation (the join's, when it writes).
     obstacles_generation: u64,
     sun: Option<sun_transmittance::Maps>,
+    /// The hits of the light's rays.
+    hits: Option<wgpu::Buffer>,
     time: f32,
+}
+
+/// Stands for a consumer of ray streams: the same rays each frame, their
+/// hits emptied.
+struct Rays {
+    stream: Stream,
+    buffers: StreamBuffers,
+}
+
+impl Rays {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, rays: &[SceneRay]) -> Self {
+        let stream = Stream::new("test_rays", RayClass::Nearest, rays.len() as u32).through_media();
+        let buffers = StreamBuffers::new(device, &stream);
+        buffers.set_count(queue, rays.len() as u32);
+        queue.write_buffer(&buffers.rays, 0, bytemuck::cast_slice(rays));
+        Self { stream, buffers }
+    }
+}
+
+impl RenderPass for Rays {
+    fn name(&self) -> &'static str {
+        "NeuralFluidsTestRays"
+    }
+    fn writes(&self) -> &'static [&'static str] {
+        helio_frame_api::static_names(&[
+            self.stream.header,
+            self.stream.rays,
+            self.stream.hits,
+            self.stream.surfaces.expect("a nearest stream"),
+        ])
+    }
+    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+        self.buffers.publish(&self.stream, frame, "NeuralFluidsTestRays");
+    }
+    fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
+        self.buffers.clear(&mut ctx.graphics_cmds());
+        Ok(())
+    }
 }
 
 impl Harness {
@@ -516,6 +562,14 @@ impl Harness {
             density = density.casting(&device, maps.clone());
         }
         graph.add_pass(Box::new(density));
+        let hits = (!light.rays.is_empty()).then(|| {
+            let rays = Rays::new(&device, &queue, &light.rays);
+            let tracer = NeuralFluidsRaysPass::new(&device, &rays.stream, TracerId(1));
+            let hits = rays.buffers.hits.clone();
+            graph.add_pass(Box::new(rays));
+            graph.add_pass(Box::new(tracer));
+            hits
+        });
         graph.add_pass(Box::new(
             NeuralFluidsPass::new(&device, settings, false).with_air_light(air),
         ));
@@ -566,7 +620,7 @@ impl Harness {
             projection: SceneBufferProjection::empty(),
             frame: 0,
         };
-        Harness { device, queue, scene, graph, target, depth, output, rows, obstacles, obstacles_generation: 1, sun, time: 0.0 }
+        Harness { device, queue, scene, graph, target, depth, output, rows, obstacles, obstacles_generation: 1, sun, hits, time: 0.0 }
     }
 
     /// New obstacle rows (as many as the harness was made with), as the join
@@ -1264,7 +1318,7 @@ fn puff(albedo: f32, light: [f32; 3]) -> Option<Vec<[f32; 4]>> {
         emission: [0.0; 4],
         ..volume(Vec3::Y, Vec3::ONE, shape, Default::default())
     };
-    let mut h = Harness::lit(device, queue, &[row], &[], Light { air: Some(light), sun: None });
+    let mut h = Harness::lit(device, queue, &[row], &[], Light { air: Some(light), ..Default::default() });
     let started = std::time::Instant::now();
     while h.pass().is_quiet() {
         assert!(started.elapsed().as_secs() < 300, "the shape never came");
@@ -1338,7 +1392,7 @@ fn even_shape() -> u32 {
 /// A harness of `rows` under the sun from `toward`, their shapes loaded.
 fn under_the_sun(rows: &[NeuralFluidsVolumeRow], toward: Vec3) -> Option<Harness> {
     let (device, queue) = gpu()?;
-    let light = Light { air: None, sun: Some(toward) };
+    let light = Light { sun: Some(toward), ..Default::default() };
     let mut h = Harness::lit(device, queue, rows, &[], light);
     let started = std::time::Instant::now();
     while h.pass().is_quiet() {
@@ -1410,4 +1464,75 @@ fn the_sun_fades_along_its_way_through_smoke() {
         let want = (-depth).exp();
         assert!((seen[0] - want).abs() < 0.005, "{depth} m in: {}, want {want}", seen[0]);
     }
+}
+
+/// The volumes as rays meet them: as many get through as the march's image
+/// shows of what lies behind, where the shape is thin, dense and broken, and
+/// where two volumes overlap.
+#[test]
+fn rays_get_through_smoke_as_the_image_shows() {
+    use helio_pass_neural_fluids::{presets::VolumeKind, shapes};
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let shape = shapes::register(shapes::ShapeSource::Preset { kind: VolumeKind::Blobs, seed: 0 });
+    let black = |centre, half, density| NeuralFluidsVolumeRow {
+        density,
+        albedo: [0.0, 0.0, 0.0, 1.0],
+        emission: [0.0; 4],
+        ..volume(centre, half, shape, Default::default())
+    };
+    let rows = [
+        black(Vec3::new(-0.3, 1.0, 0.0), Vec3::ONE, 2.5),
+        black(Vec3::new(0.5, 1.1, -0.4), Vec3::new(1.0, 0.8, 1.2), 1.5),
+    ];
+    // A coarse grid of the image's pixels, many rays each, spread over it.
+    const STEP: u32 = 12;
+    const EACH: u32 = 4096;
+    let eye = Vec3::new(0.0, 1.0, 4.6);
+    let tan = (0.75_f32 * 0.5).tan();
+    let pixels: Vec<(u32, u32)> = (0..HEIGHT / STEP)
+        .flat_map(|y| (0..WIDTH / STEP).map(move |x| (x * STEP + STEP / 2, y * STEP + STEP / 2)))
+        .collect();
+    let rays = pixels
+        .iter()
+        .flat_map(|&(x, y)| {
+            (0..EACH).map(move |i| {
+                let (u, v) = ((i % 64) as f32 / 64.0, (i / 64) as f32 / 64.0);
+                let x = ((x as f32 + u) / WIDTH as f32 * 2.0 - 1.0) * tan * WIDTH as f32 / HEIGHT as f32;
+                let y = (1.0 - (y as f32 + v) / HEIGHT as f32 * 2.0) * tan;
+                let dir = Vec3::new(x, y, -1.0).normalize();
+                SceneRay::new(eye.to_array(), 100.0, dir.to_array(), 0)
+            })
+        })
+        .collect();
+    let mut h = Harness::lit(device, queue, &rows, &[], Light { rays, ..Default::default() });
+    let started = std::time::Instant::now();
+    while h.pass().is_quiet() {
+        assert!(started.elapsed().as_secs() < 300, "the shape never came");
+        h.frame(0.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..12 {
+        h.frame(0.0);
+    }
+    let image = h.image();
+    let hits: Vec<SceneHit> = h.read(h.hits.as_ref().expect("made with rays"));
+    let (mut bias, mut crossed) = (0.0_f32, 0);
+    for (&(x, y), hits) in pixels.iter().zip(hits.chunks(EACH as usize)) {
+        let through = hits.iter().filter(|hit| hit.t <= 0.0).count() as f32 / EACH as f32;
+        let shown = image[(y * WIDTH + x) as usize][0] / image[0][0];
+        if shown > 0.999 && through == 1.0 {
+            continue;
+        }
+        crossed += 1;
+        bias += through - shown;
+        // A pixel's own draws: a deviation of at most 0.008; the march's 64
+        // steps and its history, the rest.
+        assert!((through - shown).abs() < 0.05, "pixel {x}, {y}: {through}, shown {shown}");
+    }
+    let bias = bias / crossed as f32;
+    println!("{crossed} pixels of smoke, mean difference {bias}");
+    assert!(crossed > 40, "{crossed}");
+    assert!(bias.abs() < 0.005, "{bias}");
 }
