@@ -16,9 +16,9 @@ const VOLUME_PLACEMENT: Placement = Placement::new(
 )
 .from_owner();
 
-/// A source row: local size vec4, then the `NeuralFluidsVolumeRow` (44 words) with
+/// A source row: local size vec4, then the `NeuralFluidsVolumeRow` with
 /// its matrix and half extents left to the join.
-pub const VOLUME_SOURCE_ROW_BYTES: u64 = 48 * 4;
+pub const VOLUME_SOURCE_ROW_BYTES: u64 = 16 + size_of::<crate::NeuralFluidsVolumeRow>() as u64;
 /// The source word of `enabled` (after the size vec4 and the matrix).
 const VOLUME_ENABLED_WORD: u32 = 4 + 12;
 
@@ -41,7 +41,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: NeuralFluid
                 BufferKey::of(crate::NEURAL_FLUIDS_VOLUMES),
                 sources.volumes,
                 VOLUME_SOURCE_ROW_BYTES,
-                44,
+                (size_of::<crate::NeuralFluidsVolumeRow>() / 4) as u32,
                 GATE_HIDDEN,
             )
             .placed_by(VOLUME_PLACEMENT)
