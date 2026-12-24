@@ -11,6 +11,10 @@ gpu = []
 
 [dependencies]
 helio-light-api = { workspace = true }
+# What the march's rays meet where the frame draws no shadow maps, and the
+# cut-outs' alpha.
+helio-mesh-api = { workspace = true }
+helio-mats = { workspace = true }
 helio-scene-join = { workspace = true }
 helio-frame-api = { workspace = true }
 helio-feature-api = { workspace = true }
@@ -29,6 +33,7 @@ glam = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+helio-pass-media-composite = { workspace = true }
 naga = { version = "31", features = ["wgsl-in"] }
 png = { workspace = true }
 pollster = "=0.4.0"

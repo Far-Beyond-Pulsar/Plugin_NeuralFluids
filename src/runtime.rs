@@ -7,6 +7,16 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.components()
         .class::<FluidVolumeComponent>(ClassSpec::default());
 
+    p.add(pulsar_class::records::RecordMigrationRegistration {
+        origin: p.origin(),
+        name: "neural_fluids.fog_volumes",
+        description: neural_fluids_component::records::FOG_TO_FLUID,
+        entries: Some(neural_fluids_component::records::fog_to_fluid),
+        from_props: None,
+        stale_props: &[],
+        retired_fields: &[],
+    });
+
     #[cfg(feature = "gpu")]
     crate::rendering::build(p);
 }

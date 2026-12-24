@@ -1,59 +1,34 @@
-//! The neural fluids pass: resolve, march, temporal and composite in one node.
+//! The neural fluids pass: resolve, march and temporal in one node.
 //!
 //! Per frame, on the graphics stream:
 //! 0. The simulated and liquid volumes' steps and their bands of the density
 //!    texture ([`crate::sim`]).
 //! 1. `cs_resolve`: the sun and each volume's local lights.
-//! 2. `cs_march` (the reduced grid): scatter and transmittance.
+//! 2. `cs_march` (the reduced grid): scatter and opacity.
 //! 3. `cs_temporal`: blended with last frame's, reprojected at the in-scatter
 //!    weighted mean distance.
-//! 4. A full-screen pass: bilateral upsample and `color * T + S`.
 //!
-//! While no volume row is live the pass draws nothing and publishes its input
-//! as its output, so the feature with no component is the identity.
+//! The result is a layer of the frame's media ([`NEURAL_FLUIDS_LAYER`],
+//! [`NEURAL_FLUIDS_LAYER_INFO`]). While no volume row is live the pass draws
+//! and publishes nothing.
 
 use std::sync::{Arc, Mutex};
 
 use helio_core::gpu_cache::GpuCache;
-use helio_core::graph::{ResourceBuilder, ResourceSize};
-use helio_core::{
-    DebugViewDescriptor, PassContext, PrepareContext, RenderPass, ResourceKey,
-    Result as HelioResult,
-};
-use helio_frame_api::{gbuffer, history};
+use helio_core::graph::ResourceBuilder;
+use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_frame_api::{gbuffer, history, media};
+use helio_mesh_api::{OccluderAlpha, RayOccluders};
 use pulsar_scenedb::gpu::{BufferHandle, BufferKey};
 
 use crate::shapes::ShapeCache;
 use crate::sim::Simulations;
 use crate::weights::MlpWeights;
 use crate::{
-    NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY,
-    MAX_SHAPES, NEURAL_FLUIDS_HDR, NEURAL_FLUIDS_OBSTACLES, NEURAL_FLUIDS_VOLUMES,
-    SIMULATED_SHAPE_KEY, SHAPE_SIDE,
+    NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, MAX_SHAPES, NEURAL_FLUIDS_LAYER,
+    NEURAL_FLUIDS_LAYER_INFO, NEURAL_FLUIDS_OBSTACLES, NEURAL_FLUIDS_VOLUMES, SHAPE_SIDE,
+    SIMULATED_SHAPE_KEY,
 };
-
-/// The first of the neural fluids debug views' modes.
-pub const DEBUG_VIEW_FIRST: u32 = 430;
-
-pub const DEBUG_VIEWS: [DebugViewDescriptor; 2] = [
-    DebugViewDescriptor {
-        name: "Neural Fluids: Scatter",
-        debug_mode: DEBUG_VIEW_FIRST,
-        description: "The light the fluid scatters and emits, on black",
-    },
-    DebugViewDescriptor {
-        name: "Neural Fluids: Transmittance",
-        debug_mode: DEBUG_VIEW_FIRST + 1,
-        description: "How much of the picture the fluid lets through (white: all)",
-    },
-];
-
-fn debug_view_of(mode: u32) -> u32 {
-    match mode.checked_sub(DEBUG_VIEW_FIRST) {
-        Some(n) if (n as usize) < DEBUG_VIEWS.len() => n + 1,
-        _ => 0,
-    }
-}
 
 const WEIGHTS_FILE: &[u8] = include_bytes!("../assets/weights.bin");
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -86,14 +61,6 @@ struct TemporalParams {
     blend: f32,
     valid: u32,
     low_size: [u32; 2],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CompositeParams {
-    low_size: [u32; 2],
-    debug_view: u32,
-    _pad: u32,
 }
 
 struct Targets {
@@ -220,9 +187,6 @@ impl<T: bytemuck::Pod> RowReadback<T> {
 
 pub struct NeuralFluidsPass {
     settings: NeuralFluidsSettings,
-    input: &'static str,
-    alias: Option<&'static str>,
-    format: wgpu::TextureFormat,
     has_reprojection: bool,
 
     resolve_pipeline: wgpu::ComputePipeline,
@@ -230,8 +194,9 @@ pub struct NeuralFluidsPass {
     march_layout: wgpu::BindGroupLayout,
     temporal_pipeline: wgpu::ComputePipeline,
     temporal_layout: wgpu::BindGroupLayout,
-    composite_pipeline: wgpu::RenderPipeline,
-    composite_layout: wgpu::BindGroupLayout,
+    /// What the march's rays meet, where they cut its lights
+    /// ([`Self::traced`]); without, the shadow maps do.
+    occluders: Option<Box<RayOccluders>>,
     shadow_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
 
@@ -239,7 +204,6 @@ pub struct NeuralFluidsPass {
     weights: wgpu::Buffer,
     resolved: wgpu::Buffer,
     temporal_params: wgpu::Buffer,
-    composite_params: wgpu::Buffer,
     fallback_lights: wgpu::Buffer,
     fallback_matrices: wgpu::Buffer,
     fallback_reprojection: wgpu::Buffer,
@@ -262,7 +226,6 @@ pub struct NeuralFluidsPass {
     simulating: bool,
     targets: Option<Targets>,
     quiet: bool,
-    debug_mode: u32,
     write_idx: usize,
     history_valid: bool,
     last_frame: Option<u64>,
@@ -331,28 +294,103 @@ fn bind(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEnt
     wgpu::BindGroupEntry { binding, resource }
 }
 
+/// The bind group of what the march's rays meet.
+const OCCLUDERS_GROUP: u32 = 1;
+
+/// `shadowed` from the shadow maps, and by rays.
+const MAPS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use neural_fluids_shadows",
+    "../shaders/neural_fluids_shadow_maps.wgsl"
+);
+const RAYS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use neural_fluids_shadows",
+    "../shaders/neural_fluids_shadow_rays.wgsl"
+);
+
+/// The march with its shadows traced ([`NeuralFluidsPass::traced_march_snippets`]):
+/// the one march shader, declaring what the rays meet, on a device whose
+/// material textures are bound as `binding`.
+pub(crate) fn traced_march_source(binding: helio_mats::MaterialBindingConfig) -> String {
+    format!(
+        "enable wgpu_ray_query;\n{}//!use light_rays\n{}\n{}",
+        helio_mats::vg_alpha::module_header(binding),
+        RayOccluders::bindings_wgsl(binding, OccluderAlpha::OwnTable, OCCLUDERS_GROUP),
+        crate::MARCH_SHADER,
+    )
+}
+
 impl NeuralFluidsPass {
-    /// The snippets the march's shader reads.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 6] {
+    /// The snippets the march's shader reads, its lights cut by the shadow
+    /// maps.
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 8] {
         [
+            media::SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
             helio_light_api::SHADOW_VISIBILITY_SNIPPET,
             crate::MLP_SNIPPET,
             crate::VOLUME_ROW_SNIPPET,
+            MAPS_SNIPPET,
         ]
     }
 
+    /// The snippets of the march that traces its shadows
+    /// ([`traced_march_source`]).
+    pub(crate) fn traced_march_snippets() -> Vec<helio_core::shader::ShaderSnippet> {
+        let mut snippets = helio_mesh_api::RAY_OCCLUDER_SNIPPETS.to_vec();
+        snippets.extend([
+            media::SNIPPET,
+            helio_light_api::LIGHT_LIST_SNIPPET,
+            helio_frame_api::rays::stream::SNIPPET,
+            helio_light_api::LIGHT_RAY_SNIPPET,
+            crate::MLP_SNIPPET,
+            crate::VOLUME_ROW_SNIPPET,
+            RAYS_SNIPPET,
+        ]);
+        snippets
+    }
+
+    /// Its lights are cut by the shadow maps the frame publishes.
     pub fn new(
         device: &wgpu::Device,
-        format: wgpu::TextureFormat,
         settings: NeuralFluidsSettings,
         has_reprojection: bool,
     ) -> Self {
+        Self::build(device, settings, has_reprojection, None)
+    }
+
+    /// Its lights are cut by rays against the frame's meshes, for a graph that
+    /// draws no shadow maps (`helio_light_api::shadows_traced`). The device has
+    /// ray queries.
+    pub fn traced(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        settings: NeuralFluidsSettings,
+        has_reprojection: bool,
+    ) -> Self {
+        let occluders = RayOccluders::new(
+            device,
+            queue,
+            wgpu::ShaderStages::COMPUTE,
+            OccluderAlpha::OwnTable,
+        );
+        Self::build(
+            device,
+            settings,
+            has_reprojection,
+            Some(Box::new(occluders)),
+        )
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        settings: NeuralFluidsSettings,
+        has_reprojection: bool,
+        occluders: Option<Box<RayOccluders>>,
+    ) -> Self {
         use wgpu::BufferBindingType::{Storage, Uniform};
         let compute = wgpu::ShaderStages::COMPUTE;
-        let frag = wgpu::ShaderStages::FRAGMENT;
         let ro = buffer_ty(Storage { read_only: true });
         let rw = buffer_ty(Storage { read_only: false });
         let uniform = buffer_ty(Uniform);
@@ -367,10 +405,10 @@ impl NeuralFluidsPass {
                 entries,
             })
         };
-        let pipeline_layout = |bgl: &wgpu::BindGroupLayout| {
+        let pipeline_layout = |bgls: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Neural Fluids PL"),
-                bind_group_layouts: &[Some(bgl)],
+                bind_group_layouts: bgls,
                 immediate_size: 0,
             })
         };
@@ -391,19 +429,45 @@ impl NeuralFluidsPass {
             )
         };
 
-        let march_shader = helio_core::shader::module_with(
-            device,
-            "Neural Fluids March",
-            helio_core::include_wgsl!("../shaders/neural_fluids_march.wgsl"),
-            &Self::march_snippets(),
-        );
-        let march_layout = layout(
-            "Neural Fluids March BGL",
-            &[
-                entry(0, compute, ro),
-                entry(1, compute, uniform),
-                entry(2, compute, uniform),
-                entry(3, compute, ro),
+        let march_label = "Neural Fluids March";
+        let march_shader = match &occluders {
+            None => helio_core::shader::module_with(
+                device,
+                march_label,
+                helio_core::include_wgsl!("../shaders/neural_fluids_march.wgsl"),
+                &Self::march_snippets(),
+            ),
+            Some(_) => helio_core::shader::module_with(
+                device,
+                march_label,
+                &traced_march_source(helio_mats::MaterialBindingConfig::for_device(device)),
+                &Self::traced_march_snippets(),
+            ),
+        };
+        let mut march_entries = vec![
+            entry(0, compute, ro),
+            entry(1, compute, uniform),
+            entry(2, compute, uniform),
+            entry(3, compute, ro),
+            entry(8, compute, texture_ty(depth, d2)),
+            entry(9, compute, ro),
+            entry(10, compute, rw),
+            entry(
+                11,
+                compute,
+                texture_ty(float(true), wgpu::TextureViewDimension::D3),
+            ),
+            entry(12, compute, filtering),
+            entry(13, compute, storage_texture_ty()),
+            entry(14, compute, storage_texture_ty()),
+            entry(
+                15,
+                compute,
+                texture_ty(float(true), wgpu::TextureViewDimension::D3),
+            ),
+        ];
+        if occluders.is_none() {
+            march_entries.extend([
                 entry(4, compute, ro),
                 entry(
                     5,
@@ -420,27 +484,18 @@ impl NeuralFluidsPass {
                     compute,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 ),
-                entry(8, compute, texture_ty(depth, d2)),
-                entry(9, compute, ro),
-                entry(10, compute, rw),
-                entry(
-                    11,
-                    compute,
-                    texture_ty(float(true), wgpu::TextureViewDimension::D3),
-                ),
-                entry(12, compute, filtering),
-                entry(13, compute, storage_texture_ty()),
-                entry(14, compute, storage_texture_ty()),
-                entry(
-                    15,
-                    compute,
-                    texture_ty(float(true), wgpu::TextureViewDimension::D3),
-                ),
-            ],
+            ]);
+        }
+        let march_layout = layout("Neural Fluids March BGL", &march_entries);
+        let mut march_groups = vec![Some(&march_layout)];
+        march_groups.extend(occluders.as_ref().map(|rays| Some(rays.layout())));
+        let march_pl = pipeline_layout(&march_groups);
+        let resolve_pipeline = pipeline(
+            &march_shader,
+            &march_pl,
+            "Neural Fluids Resolve",
+            "cs_resolve",
         );
-        let march_pl = pipeline_layout(&march_layout);
-        let resolve_pipeline =
-            pipeline(&march_shader, &march_pl, "Neural Fluids Resolve", "cs_resolve");
         let march_pipeline = pipeline(&march_shader, &march_pl, "Neural Fluids March", "cs_march");
 
         let temporal_shader = helio_core::shader::module_with(
@@ -464,55 +519,9 @@ impl NeuralFluidsPass {
         );
         let temporal_pipeline = pipeline(
             &temporal_shader,
-            &pipeline_layout(&temporal_layout),
+            &pipeline_layout(&[Some(&temporal_layout)]),
             "Neural Fluids Temporal",
             "cs_temporal",
-        );
-
-        let composite_shader = helio_core::shader::module_with(
-            device,
-            "Neural Fluids Composite",
-            helio_core::include_wgsl!("../shaders/neural_fluids_composite.wgsl"),
-            &[],
-        );
-        let composite_layout = layout(
-            "Neural Fluids Composite BGL",
-            &[
-                entry(0, frag, ro),
-                entry(1, frag, uniform),
-                entry(2, frag, texture_ty(float(false), d2)),
-                entry(3, frag, texture_ty(depth, d2)),
-                entry(4, frag, texture_ty(float(false), d2)),
-                entry(5, frag, texture_ty(float(false), d2)),
-            ],
-        );
-        let composite_pipeline = helio_core::shader::create_render_pipeline(
-            device,
-            wgpu::RenderPipelineDescriptor {
-                label: Some("Neural Fluids Composite"),
-                layout: Some(&pipeline_layout(&composite_layout)),
-                vertex: wgpu::VertexState {
-                    module: &composite_shader,
-                    entry_point: Some("vs_fullscreen"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &composite_shader,
-                    entry_point: Some("fs_composite"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            },
         );
 
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -591,17 +600,13 @@ impl NeuralFluidsPass {
 
         Self {
             settings,
-            input: helio_frame_api::color::SCENE_COLOR,
-            alias: None,
-            format,
             has_reprojection,
             resolve_pipeline,
             march_pipeline,
             march_layout,
             temporal_pipeline,
             temporal_layout,
-            composite_pipeline,
-            composite_layout,
+            occluders,
             shadow_sampler,
             linear_sampler,
             globals: buffer(
@@ -618,7 +623,6 @@ impl NeuralFluidsPass {
                 wgpu::BufferUsages::STORAGE,
             ),
             temporal_params: buffer(device, "Neural Fluids Temporal Params", 16, uniform_usage),
-            composite_params: buffer(device, "Neural Fluids Composite Params", 16, uniform_usage),
             // One zeroed light (no scene lights published).
             fallback_lights: buffer(
                 device,
@@ -645,7 +649,6 @@ impl NeuralFluidsPass {
             simulating: false,
             targets: None,
             quiet: true,
-            debug_mode: 0,
             write_idx: 0,
             history_valid: false,
             last_frame: None,
@@ -653,33 +656,9 @@ impl NeuralFluidsPass {
         }
     }
 
-    /// The colour image the fluid composites over, and what it aliases.
-    pub fn with_color_input(mut self, input: &'static str, alias: Option<&'static str>) -> Self {
-        self.input = input;
-        self.alias = alias;
-        self
-    }
-
-    /// Whether the pass is passing its input through (nothing holds fluid).
+    /// Whether the pass draws nothing (nothing holds fluid).
     pub fn is_quiet(&self) -> bool {
         self.quiet
-    }
-
-    fn pass_through<'a>(
-        &self,
-        resources: &helio_core::ResourceRegistry<'a>,
-    ) -> Option<&'a wgpu::TextureView> {
-        if !self.quiet {
-            return None;
-        }
-        let input = resources.get::<&wgpu::TextureView>(ResourceKey::new(self.input))?;
-        let target = resources.get::<&wgpu::TextureView>(ResourceKey::new(NEURAL_FLUIDS_HDR))?;
-        let (i, t) = (input.texture(), target.texture());
-        let compatible = i.format() == t.format()
-            && i.size() == t.size()
-            && i.sample_count() == t.sample_count()
-            && i.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
-        compatible.then_some(input)
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, full: [u32; 2]) {
@@ -743,39 +722,31 @@ impl RenderPass for NeuralFluidsPass {
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
-        &[
+        const SCENE_BUFFERS: &[&str] = &[
             helio_light_api::LIGHT_LIST,
             NEURAL_FLUIDS_VOLUMES,
             NEURAL_FLUIDS_OBSTACLES,
-        ]
+        ];
+        if self.occluders.is_none() {
+            return SCENE_BUFFERS;
+        }
+        helio_frame_api::static_names(&[SCENE_BUFFERS, &RayOccluders::SCENE_BUFFERS].concat())
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        let mut reads = vec![
-            self.input,
-            gbuffer::DEPTH,
-            helio_light_api::SHADOW_ATLAS,
-            helio_light_api::STATIC_SHADOW_ATLAS,
-            helio_light_api::SHADOW_MATRICES,
-        ];
-        reads.extend(self.alias);
+        let mut reads = vec![gbuffer::DEPTH];
+        if self.occluders.is_none() {
+            reads.extend([
+                helio_light_api::SHADOW_ATLAS,
+                helio_light_api::STATIC_SHADOW_ATLAS,
+                helio_light_api::SHADOW_MATRICES,
+            ]);
+        }
         helio_frame_api::static_names(&reads)
     }
 
     fn writes(&self) -> &'static [&'static str] {
-        &[NEURAL_FLUIDS_HDR]
-    }
-
-    fn debug_views(&self) -> &'static [DebugViewDescriptor] {
-        &DEBUG_VIEWS
-    }
-
-    fn debug_view_category(&self, _debug_mode: u32) -> &'static str {
-        "Neural Fluids"
-    }
-
-    fn set_debug_mode(&mut self, mode: u32) {
-        self.debug_mode = mode;
+        &[NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO]
     }
 
     fn declare_frame_demands(
@@ -783,22 +754,18 @@ impl RenderPass for NeuralFluidsPass {
         _ctx: &PrepareContext,
         demands: &mut helio_core::FrameDemands,
     ) {
-        if !self.quiet {
+        if !self.quiet && self.occluders.is_none() {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);
         }
     }
 
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(self.input);
-        if let Some(alias) = self.alias {
-            builder.read(alias);
+        if self.occluders.is_some() {
+            RayOccluders::declare(builder);
         }
         if self.has_reprojection {
             builder.read(history::REPROJECTION);
         }
-        builder.write_color_raw(NEURAL_FLUIDS_HDR, self.format, ResourceSize::MatchSurface);
-        // While quiet, the input's view is published as the output.
-        builder.publish_alias(self.input, NEURAL_FLUIDS_HDR);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -826,7 +793,11 @@ impl RenderPass for NeuralFluidsPass {
         // The volume rows (readback): what each solver is built from and its
         // gravity. Its colliders never come back to the CPU: each solver
         // gathers them on the GPU in `execute`.
-        let rows: &[NeuralFluidsVolumeRow] = if self.simulating { &self.volumes.rows } else { &[] };
+        let rows: &[NeuralFluidsVolumeRow] = if self.simulating {
+            &self.volumes.rows
+        } else {
+            &[]
+        };
         self.sims.prepare(
             ctx.device,
             ctx.queue,
@@ -851,8 +822,18 @@ impl RenderPass for NeuralFluidsPass {
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        if let Some(input) = self.pass_through(frame) {
-            frame.route_named_texture(NEURAL_FLUIDS_HDR, input, "NeuralFluids");
+        let Some(targets) = self.targets.as_ref().filter(|_| !self.quiet) else {
+            return;
+        };
+        for (name, layer) in [
+            (NEURAL_FLUIDS_LAYER, &targets.history[self.write_idx]),
+            (NEURAL_FLUIDS_LAYER_INFO, &targets.info),
+        ] {
+            // SAFETY: the pass owns its targets and outlives the frame's
+            // registry, as every pass-owned publication.
+            let view =
+                unsafe { std::mem::transmute::<&wgpu::TextureView, &'a wgpu::TextureView>(layer) };
+            frame.write_texture_view(ResourceKey::new(name), view, "NeuralFluids");
         }
     }
 
@@ -866,7 +847,7 @@ impl RenderPass for NeuralFluidsPass {
             let mut cmds = ctx.graphics_cmds();
             self.volumes.record(&mut cmds);
         }
-        if self.pass_through(ctx.registry).is_some() {
+        if self.quiet {
             return Ok(());
         }
         let device = ctx.device;
@@ -874,26 +855,11 @@ impl RenderPass for NeuralFluidsPass {
         self.ensure_targets(device, [size.width, size.height]);
 
         let registry = ctx.registry;
-        let input: &wgpu::TextureView = registry
-            .read(ResourceKey::new(self.input), "NeuralFluids")
-            .ok_or_else(|| {
-                helio_core::Error::InvalidPassConfig(format!(
-                    "NeuralFluidsPass requires published {} input",
-                    self.input
-                ))
-            })?;
-        let target: &wgpu::TextureView = registry
-            .get(ResourceKey::new(NEURAL_FLUIDS_HDR))
-            .ok_or_else(|| {
-                helio_core::Error::InvalidPassConfig("NeuralFluidsPass has no output".into())
-            })?;
-
-        // No shape ready yet (only reached when the input cannot be aliased):
-        // one empty atlas, so only simulated volumes find a medium.
+        // No shape ready yet: one empty atlas, so only simulated volumes find a
+        // medium.
         const NO_KEYS: [u32; 0] = [];
         let (atlas, keys): (&wgpu::TextureView, &[u32]) = match self.shapes.atlas() {
             Some(pair) => pair,
-            None if !self.simulating => return Ok(()),
             None => (&self.fallback_density, &NO_KEYS),
         };
         let mut slot_keys = [0u32; MAX_SHAPES as usize];
@@ -938,16 +904,6 @@ impl RenderPass for NeuralFluidsPass {
                 low_size: low,
             }),
         );
-        ctx.queue.write_buffer(
-            &self.composite_params,
-            0,
-            bytemuck::bytes_of(&CompositeParams {
-                low_size: low,
-                debug_view: debug_view_of(self.debug_mode),
-                _pad: 0,
-            }),
-        );
-
         let shadow_atlas = registry
             .get(ResourceKey::new(helio_light_api::SHADOW_ATLAS))
             .unwrap_or(&self.fallback_shadow);
@@ -966,12 +922,19 @@ impl RenderPass for NeuralFluidsPass {
             .get(BufferKey::of(helio_light_api::LIGHT_LIST))
             .map(|h| h.buffer.clone())
             .unwrap_or_else(|| self.fallback_lights.clone());
-        let Some(rows_handle) = ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_VOLUMES)).cloned() else {
+        let Some(rows_handle) = ctx
+            .scene_buffers
+            .get(BufferKey::of(NEURAL_FLUIDS_VOLUMES))
+            .cloned()
+        else {
             return Ok(());
         };
         let rows = rows_handle.buffer.clone();
         // The placed colliders the solvers gather (absent without a producer).
-        let colliders = ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES)).cloned();
+        let colliders = ctx
+            .scene_buffers
+            .get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES))
+            .cloned();
         self.cache.end_frame();
         let group = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
             self.cache.bind_group(
@@ -986,37 +949,48 @@ impl RenderPass for NeuralFluidsPass {
         // The simulations step before the march reads their bands.
         if self.simulating {
             let mut cmds = ctx.graphics_cmds();
-            self.sims.execute(device, ctx.queue, &mut cmds, &rows_handle, colliders.as_ref());
+            self.sims.execute(
+                device,
+                ctx.queue,
+                &mut cmds,
+                &rows_handle,
+                colliders.as_ref(),
+            );
         }
         let sim_density = self
             .simulating
             .then(|| self.sims.band().map(|(view, _, _)| view.clone()))
             .flatten();
 
-        let march_group = group(
-            &self.march_layout,
-            &[
-                bind(0, ctx.camera.as_entire_binding()),
-                bind(1, self.globals.as_entire_binding()),
-                bind(2, self.weights.as_entire_binding()),
-                bind(3, lights.as_entire_binding()),
+        let mut march_entries = vec![
+            bind(0, ctx.camera.as_entire_binding()),
+            bind(1, self.globals.as_entire_binding()),
+            bind(2, self.weights.as_entire_binding()),
+            bind(3, lights.as_entire_binding()),
+            bind(8, view(ctx.depth)),
+            bind(9, rows.as_entire_binding()),
+            bind(10, self.resolved.as_entire_binding()),
+            bind(11, view(atlas)),
+            bind(12, wgpu::BindingResource::Sampler(&self.linear_sampler)),
+            bind(13, view(&targets.scatter)),
+            bind(14, view(&targets.info)),
+            bind(
+                15,
+                sim_density
+                    .as_ref()
+                    .map_or(view(&self.fallback_density), view),
+            ),
+        ];
+        if self.occluders.is_none() {
+            march_entries.extend([
                 bind(4, matrices.as_entire_binding()),
                 bind(5, view(shadow_atlas)),
                 bind(6, view(static_atlas)),
                 bind(7, wgpu::BindingResource::Sampler(&self.shadow_sampler)),
-                bind(8, view(ctx.depth)),
-                bind(9, rows.as_entire_binding()),
-                bind(10, self.resolved.as_entire_binding()),
-                bind(11, view(atlas)),
-                bind(12, wgpu::BindingResource::Sampler(&self.linear_sampler)),
-                bind(13, view(&targets.scatter)),
-                bind(14, view(&targets.info)),
-                bind(
-                    15,
-                    sim_density.as_ref().map_or(view(&self.fallback_density), view),
-                ),
-            ],
-        );
+            ]);
+        }
+        let march_group = group(&self.march_layout, &march_entries);
+        let occluders = self.occluders.as_ref().map(|rays| rays.bind_group(ctx));
         let temporal_group = group(
             &self.temporal_layout,
             &[
@@ -1030,22 +1004,12 @@ impl RenderPass for NeuralFluidsPass {
                 bind(7, view(&targets.history[write_idx])),
             ],
         );
-        let composite_group = group(
-            &self.composite_layout,
-            &[
-                bind(0, ctx.camera.as_entire_binding()),
-                bind(1, self.composite_params.as_entire_binding()),
-                bind(2, view(input)),
-                bind(3, view(ctx.depth)),
-                bind(4, view(&targets.history[write_idx])),
-                bind(5, view(&targets.info)),
-            ],
-        );
-
         let mut cmds = ctx.graphics_cmds();
+        let mut march_groups = vec![&march_group];
+        march_groups.extend(&occluders);
         let mut compute = |label: &str,
                            pipeline: &wgpu::ComputePipeline,
-                           group: &wgpu::BindGroup,
+                           groups: &[&wgpu::BindGroup],
                            x: u32,
                            y: u32| {
             let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1053,13 +1017,15 @@ impl RenderPass for NeuralFluidsPass {
                 timestamp_writes: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
+            for (index, group) in (0..).zip(groups) {
+                pass.set_bind_group(index, *group, &[]);
+            }
             pass.dispatch_workgroups(x, y, 1);
         };
         compute(
             "Neural Fluids Resolve",
             &self.resolve_pipeline,
-            &march_group,
+            &march_groups,
             1,
             1,
         );
@@ -1067,39 +1033,17 @@ impl RenderPass for NeuralFluidsPass {
         compute(
             "Neural Fluids March",
             &self.march_pipeline,
-            &march_group,
+            &march_groups,
             gx,
             gy,
         );
         compute(
             "Neural Fluids Temporal",
             &self.temporal_pipeline,
-            &temporal_group,
+            &[&temporal_group],
             gx,
             gy,
         );
-        {
-            let mut pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Neural Fluids Composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    // Every pixel is written by the full-screen triangle.
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.composite_pipeline);
-            pass.set_bind_group(0, &composite_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
         drop(cmds);
         self.write_idx = write_idx;
         self.history_valid = true;

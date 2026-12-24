@@ -1,16 +1,19 @@
-//! Neural fluids as a feature: one node at the frame's media slot, after the
-//! froxel volumetrics' composite and before the ray-lit medium, present only
-//! while the setting is on.
+//! Neural fluids as a feature: one node at the frame's media slot, present
+//! only while the setting is on. Its picture is a layer of the frame's media
+//! (`helio_frame_api::media`).
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::history::{self, Need};
-use helio_frame_api::{color, FrameNode, Slot};
+use helio_frame_api::{media, FrameNode, Slot};
 
-use crate::{NeuralFluidsPass, NeuralFluidsSettings, NEURAL_FLUIDS_HDR};
+use crate::{
+    NeuralFluidsPass, NeuralFluidsSettings, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO,
+    NEURAL_FLUIDS_VOLUMES,
+};
 
 pub struct NeuralFluidsFeature;
 
-/// Where in the media slot neural fluids sits (froxel volumetrics 10, ray-lit medium 20).
+/// Where in the media slot neural fluids sits.
 pub const NEURAL_FLUIDS_ORDER: i32 = 15;
 
 impl Feature for NeuralFluidsFeature {
@@ -39,18 +42,24 @@ impl Feature for NeuralFluidsFeature {
                         return Ok(());
                     }
                     let has_reprojection = history::request(build, Need::Reprojection)?;
-                    let input = color::current(build.env);
-                    let alias = color::alias(build.env);
-                    let pass = NeuralFluidsPass::new(
-                        build.env.device,
-                        build.env.scene_format(),
-                        settings,
-                        has_reprojection,
-                    )
-                    .with_color_input(input, alias);
+                    let traced = helio_light_api::shadows_traced(build.env);
+                    let (device, queue) = (build.env.device, build.env.queue);
+                    let pass = if traced {
+                        NeuralFluidsPass::traced(device, queue, settings, has_reprojection)
+                    } else {
+                        NeuralFluidsPass::new(device, settings, has_reprojection)
+                    };
                     build.graph.add_pass(Box::new(pass));
-                    color::advance_aliasing(build.env, NEURAL_FLUIDS_HDR, input);
-                    Ok(())
+                    media::publish_layer(
+                        build.env,
+                        media::MediaLayer {
+                            colour: NEURAL_FLUIDS_LAYER,
+                            info: NEURAL_FLUIDS_LAYER_INFO,
+                            metres: 1.0,
+                            in_scene_colour: false,
+                            rows: &[NEURAL_FLUIDS_VOLUMES],
+                        },
+                    )
                 },
             )
             .in_slot(Slot::Media, NEURAL_FLUIDS_ORDER),
