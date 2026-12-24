@@ -279,6 +279,7 @@ flowchart LR
     M --> T[temporal<br/>reproject + clamp]
   end
   L[lights, and shadow maps<br/>or the meshes' rays] --> V
+  I[the light the air holds:<br/>sky and bounce] --> M
   L --> M
   T -->|light, opacity,<br/>mean distance| O[Helio's media composite]
 ```
@@ -292,7 +293,7 @@ flowchart TD
   Q --> N{network due?}
   N -->|yes| E[8 probes + local values<br/>→ 12 inputs → MLP → w1, w2]
   N -->|no| U[reuse last w1, w2]
-  E --> Sum[add single + multiple scattering,<br/>lamps, emission; reduce transmittance]
+  E --> Sum[add single + multiple scattering,<br/>lamps, the surroundings' light,<br/>emission; reduce transmittance]
   U --> Sum
   Sum -->|until opaque or out of the box| P
 ```
@@ -376,7 +377,8 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - **Known bug, not yet fixed:** in the editor, on a large outdoor level, enabling volumes turned the sky black and the
   medium did not appear. With the volumes disabled or the plugin off, the same view rendered correctly. The cause is not
   known.
-- One sun; no sky or ambient light on the medium.
+- One sun. The light from all sides (the sky's, and with GI the scene's bounce: Helio's `air_light`) is single
+  scattering, dimmed only by what the volume itself absorbs of it.
 - Lamps give single scattering only (the network was trained for one distant light).
 - Volumes do not shadow each other or the scene's surfaces.
 - Where the frame is ray traced there are no shadow maps: the meshes' shadows in a volume are
