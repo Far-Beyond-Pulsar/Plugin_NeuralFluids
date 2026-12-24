@@ -17,10 +17,10 @@ standalone = ["nf_core/standalone", "dep:nf_neural", "dep:image"]
 [dependencies]
 nf_core = { path = "../nf_core", default-features = false }
 nf_neural = { path = "../nf_neural", optional = true }
-wgpu = "30"
+wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "gif"], optional = true }
 
 [dev-dependencies]
 # The assembled kernels are validated without a device.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
