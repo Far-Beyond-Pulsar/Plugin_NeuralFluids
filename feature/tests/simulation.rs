@@ -227,6 +227,7 @@ impl EvenAirLight {
                 format: air_light::FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(&[r, g, b, 0]),
