@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use helio_core::gpu_cache::GpuCache;
 use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
-use helio_frame_api::{gbuffer, history, media};
+use helio_frame_api::{air_light, gbuffer, history, media};
 use helio_mesh_api::{OccluderAlpha, RayOccluders};
 use pulsar_scenedb::gpu::{BufferHandle, BufferKey};
 
@@ -210,6 +210,10 @@ pub struct NeuralFluidsPass {
     fallback_shadow: wgpu::TextureView,
     /// Stands in for the simulation's density until a volume simulates.
     fallback_density: wgpu::TextureView,
+    /// The frame's volume of the light the air holds, if the graph has one,
+    /// and what stands in for none.
+    air_light: Option<&'static str>,
+    no_air_light: wgpu::TextureView,
 
     cache: GpuCache,
     shapes: ShapeCache,
@@ -322,9 +326,10 @@ pub(crate) fn traced_march_source(binding: helio_mats::MaterialBindingConfig) ->
 impl NeuralFluidsPass {
     /// The snippets the march's shader reads, its lights cut by the shadow
     /// maps.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 8] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 9] {
         [
             media::SNIPPET,
+            air_light::SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
@@ -341,6 +346,7 @@ impl NeuralFluidsPass {
         let mut snippets = helio_mesh_api::RAY_OCCLUDER_SNIPPETS.to_vec();
         snippets.extend([
             media::SNIPPET,
+            air_light::SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_frame_api::rays::stream::SNIPPET,
             helio_light_api::LIGHT_RAY_SNIPPET,
@@ -381,6 +387,13 @@ impl NeuralFluidsPass {
             has_reprojection,
             Some(Box::new(occluders)),
         )
+    }
+
+    /// Lights the volumes by the frame's volume `air_light` too
+    /// (`helio_frame_api::air_light::request`; none: by the lights alone).
+    pub fn with_air_light(mut self, air_light: Option<&'static str>) -> Self {
+        self.air_light = air_light;
+        self
     }
 
     fn build(
@@ -462,6 +475,11 @@ impl NeuralFluidsPass {
             entry(14, compute, storage_texture_ty()),
             entry(
                 15,
+                compute,
+                texture_ty(float(true), wgpu::TextureViewDimension::D3),
+            ),
+            entry(
+                16,
                 compute,
                 texture_ty(float(true), wgpu::TextureViewDimension::D3),
             ),
@@ -637,6 +655,8 @@ impl NeuralFluidsPass {
             ),
             fallback_shadow,
             fallback_density,
+            air_light: None,
+            no_air_light: air_light::stand_in(device),
             cache: GpuCache::new(),
             shapes: ShapeCache::default(),
             volumes: RowReadback::new("Neural Fluids Volume Readback"),
@@ -739,6 +759,7 @@ impl RenderPass for NeuralFluidsPass {
                 helio_light_api::SHADOW_MATRICES,
             ]);
         }
+        reads.extend(self.air_light);
         helio_frame_api::static_names(&reads)
     }
 
@@ -762,6 +783,9 @@ impl RenderPass for NeuralFluidsPass {
         }
         if self.has_reprojection {
             builder.read(history::REPROJECTION);
+        }
+        if let Some(air_light) = self.air_light {
+            builder.read_optional(air_light);
         }
     }
 
@@ -914,6 +938,10 @@ impl RenderPass for NeuralFluidsPass {
         let reprojection = registry
             .buffer_binding(history::REPROJECTION)
             .unwrap_or(&self.fallback_reprojection);
+        let air = self
+            .air_light
+            .and_then(|volume| registry.texture_binding(volume))
+            .unwrap_or(&self.no_air_light);
         let lights = ctx
             .scene_buffers
             .get(BufferKey::of(helio_light_api::LIGHT_LIST))
@@ -977,6 +1005,7 @@ impl RenderPass for NeuralFluidsPass {
                     .as_ref()
                     .map_or(view(&self.fallback_density), view),
             ),
+            bind(16, view(air)),
         ];
         if self.occluders.is_none() {
             march_entries.extend([
