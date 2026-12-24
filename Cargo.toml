@@ -25,6 +25,8 @@ editor = ["gpu", "dep:neural_fluids_editor", "dep:ui_level_editor"]
 [dependencies]
 plugin_editor_api = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
+# Level-record migrations (`pulsar_class::records`).
+pulsar_class = { workspace = true }
 neural_fluids_component = { path = "component", default-features = false }
 helio-pass-neural-fluids = { workspace = true, optional = true }
 helio = { workspace = true, optional = true }
@@ -36,6 +38,7 @@ ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
 pulsar_scenedb = { workspace = true }
+pulsar_scene_model = { workspace = true }
 pulsar_world_registry = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness and
 # physics, whose colliders' collision sources the join places.

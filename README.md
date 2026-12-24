@@ -278,7 +278,7 @@ flowchart LR
     M --> T[temporal<br/>reproject + clamp]
     T --> X[composite<br/>colour × T + S]
   end
-  L[lights and shadow maps] --> V
+  L[lights, and shadow maps<br/>or the meshes' rays] --> V
   L --> M
   X --> O[neural_fluids_hdr]
 ```
@@ -288,7 +288,7 @@ Along each camera ray, inside each box (nearest first, at most 4 per pixel):
 ```mermaid
 flowchart TD
   P[step: read density] -->|empty| P
-  P --> Q[sun: shadow map, then 4 samples<br/>of the volume's own shadow]
+  P --> Q[sun: shadow map or ray, then 4 samples<br/>of the volume's own shadow]
   Q --> N{network due?}
   N -->|yes| E[8 probes + local values<br/>→ 12 inputs → MLP → w1, w2]
   N -->|no| U[reuse last w1, w2]
@@ -379,6 +379,8 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - One sun; no sky or ambient light on the medium.
 - Lamps give single scattering only (the network was trained for one distant light).
 - Volumes do not shadow each other or the scene's surfaces.
+- Where the frame is ray traced there are no shadow maps: the meshes' shadows in a volume are
+  rays, at 8 places along each camera ray a light (the maps: every step), smoothed over frames.
 - Transparent surfaces drawn after the media slot are not composited.
 - The network works in units of the box's largest side: a strongly non-cubic box is outside what it was trained on.
 - At most 8 distinct preset or file shapes are drawn at once, and at most 8 simulated or liquid volumes.
