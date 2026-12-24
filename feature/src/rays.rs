@@ -103,7 +103,7 @@ impl NeuralFluidsRaysPass {
             cache: GpuCache::new(),
             reads: helio_frame_api::static_names(&reads),
             writes: helio_frame_api::static_names(&writes),
-            stream: stream.clone(),
+            stream: *stream,
         }
     }
 }
