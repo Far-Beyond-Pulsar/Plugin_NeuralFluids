@@ -3,8 +3,9 @@
 //!
 //! - [`NeuralFluidsVolumeRow`]: the row the march reads (this crate owns its
 //!   layout; the component crate asserts its source row matches).
-//! - [`NeuralFluidsPass`]: resolve, march (reduced resolution), temporal,
-//!   composite (`color * transmittance + scatter`).
+//! - [`NeuralFluidsPass`]: resolve, march (reduced resolution), temporal.
+//!   Its picture is a layer of the frame's media (`helio_frame_api::media`),
+//!   which the media composite puts over the scene colour.
 //! - [`shapes`]: the density shapes (procedural presets and `.vol` files),
 //!   made on a worker and kept in one 3D atlas of the shapes in use.
 //! - [`weights`]: the network, with the CPU evaluation the shader mirrors.
@@ -21,11 +22,13 @@ pub mod volume;
 pub mod weights;
 
 pub use feature::NeuralFluidsFeature;
-pub use pass::{NeuralFluidsPass, DEBUG_VIEWS, DEBUG_VIEW_FIRST};
+pub use pass::NeuralFluidsPass;
 pub use settings::{NeuralFluidsSettings, NEURAL_FLUIDS};
 
-/// Graph key of the scene colour with neural fluids composited.
-pub const NEURAL_FLUIDS_HDR: &str = "neural_fluids_hdr";
+/// Graph keys of the volumes as a layer of the frame's media
+/// (`helio_frame_api::media::MediaLayer`): light and opacity, and distances.
+pub const NEURAL_FLUIDS_LAYER: &str = "neural_fluids_layer";
+pub const NEURAL_FLUIDS_LAYER_INFO: &str = "neural_fluids_layer_info";
 /// The volume rows' buffer ([`NeuralFluidsVolumeRow`], [`MAX_VOLUMES`]).
 pub const NEURAL_FLUIDS_VOLUMES: &str = "neural_fluids_volumes";
 

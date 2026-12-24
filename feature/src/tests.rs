@@ -108,7 +108,6 @@ fn the_shaders_validate() {
         include_str!("../shaders/neural_fluids_temporal.wgsl"),
         &[helio_frame_api::history::SNIPPET],
     );
-    validates(include_str!("../shaders/neural_fluids_composite.wgsl"), &[]);
 }
 
 #[test]
