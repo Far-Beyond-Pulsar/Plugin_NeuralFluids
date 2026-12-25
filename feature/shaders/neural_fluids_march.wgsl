@@ -8,12 +8,15 @@
 //!use neural_fluids_shadows
 //!use neural_fluids_mlp
 //!use neural_fluids_volume_row
+//!use neural_fluids_density
+//!use sun_transmittance
 
 // ── Neural fluids: resolve and march ────────────────────────────────────────────
 //
 // Bounded volumes of participating medium (it dims what is behind it, `color * T + S`).
 // The density is a shape in a 3D atlas; the sun's single scattering is
-// analytic (shadow maps and the volume's own transmittance toward the sun) and
+// analytic (shadow maps, the volume's own transmittance toward the sun and
+// what the frame's other media take from it) and
 // its multiple scattering comes from the frozen network, which sees the same
 // twelve probes it was trained on: it works in units of the volume's largest
 // side, so a cube reads exactly as in training. Point and spot lights give
@@ -24,25 +27,14 @@
 //
 // Every loop has a constant bound.
 
-const MAX_VOLUMES: u32 = 64u;
 const MAX_PIXEL_VOLUMES: u32 = 4u;
 const MAX_VOLUME_LIGHTS: u32 = 4u;
-const MAX_SHAPES: u32 = 8u;
 const MAX_STEPS: u32 = 128u;
 const MAX_LIGHT_SCAN: u32 = 256u;
-// Simulated volumes: the shape key a simulated volume's row carries, and the
-// bands of the simulation's density texture (a volume's band is its row).
-const SIMULATED_SHAPE_KEY: u32 = 0xfffffffeu;
-const LIQUID_SHAPE_KEY: u32 = 0xfffffffdu;
-const MAX_SIM_VOLUMES: u32 = 8u;
-const NONE: u32 = 0xffffffffu;
-const NO_BAND: u32 = 0xfffffffeu;
 const NEAR_METRES: f32 = 0.05;
 const OPAQUE: f32 = 0.005;
 
 struct NeuralFluidsGlobals {
-    // The atlas slots' shape keys (0: the slot holds nothing), four a vec4.
-    slot_keys: array<vec4<u32>, 2>,
     low_size: vec2<u32>,
     full_size: vec2<u32>,
     frame: u32,
@@ -50,13 +42,6 @@ struct NeuralFluidsGlobals {
     // Steps between evaluations of the network (1: every step).
     ms_interval: u32,
     local_lights: u32,
-    // Voxels along one side of a slot, and the slots stacked along z.
-    atlas_side: u32,
-    atlas_slots: u32,
-    // The simulation's voxels per side and bands stacked along z (0: none).
-    sim_side: u32,
-    sim_bands: u32,
-    _pad: vec2<u32>,
 }
 
 struct Resolved {
@@ -81,22 +66,16 @@ struct Resolved {
 @group(0) @binding(13) var out_scatter: texture_storage_2d<rgba16float, write>;
 // x the in-scatter weighted mean distance, y the surface's (`MediaLayer::info`).
 @group(0) @binding(14) var out_info: texture_storage_2d<rgba16float, write>;
-// The simulated volumes' density (bands stacked along z like the atlas).
+// The simulated volumes' density (`neural_fluids_density.wgsl`, as 11, 12, 17).
 @group(0) @binding(15) var sim_density: texture_3d<f32>;
 // The light the air holds from all sides, one dark cell without any.
 @group(0) @binding(16) var air_light: texture_3d<f32>;
+@group(0) @binding(17) var<uniform> density_frame: DensityFrame;
+// What the frame's other media take from the sun.
+@group(0) @binding(18) var sun_transmittance_map: texture_2d<f32>;
+@group(0) @binding(19) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
 
 // ── Resolve: the sun, and each volume's local lights ─────────────────────────
-
-fn volume_centre_radius(row: VolumeRow) -> vec4<f32> {
-    // inv = diag(1/half) R^T, so R^T's rows are the inverse rows times half.
-    let r0 = row.inv0.xyz * row.extent.x;
-    let r1 = row.inv1.xyz * row.extent.y;
-    let r2 = row.inv2.xyz * row.extent.z;
-    let local = -vec3<f32>(row.inv0.w * row.extent.x, row.inv1.w * row.extent.y, row.inv2.w * row.extent.z);
-    let centre = r0 * local.x + r1 * local.y + r2 * local.z;
-    return vec4<f32>(centre, length(row.extent.xyz));
-}
 
 @compute @workgroup_size(64)
 fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
@@ -132,71 +111,6 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         }
     }
     resolved.vol_light_count[lid] = count;
-}
-
-// ── Density ──────────────────────────────────────────────────────────────────
-
-fn slot_of(key: u32) -> u32 {
-    for (var i = 0u; i < MAX_SHAPES; i++) {
-        if g.slot_keys[i / 4u][i % 4u] == key { return i; }
-    }
-    return NONE;
-}
-
-// A volume's density at `uvw` (0..1) and mip `level`; 0 outside. A simulated
-// volume reads its band of the simulation's texture (`band`, the row index);
-// any other reads its shape's atlas slot. Both stack their slices along z, so
-// z is kept half a texel inside its own slice.
-fn shape_at(slot: u32, band: u32, uvw: vec3<f32>, level: f32) -> f32 {
-    if any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0)) { return 0.0; }
-    let simulated = band != NO_BAND;
-    let side = select(g.atlas_side, g.sim_side, simulated);
-    let texels = max(f32(side) / exp2(level), 1.0);
-    let half = 0.5 / texels;
-    if simulated {
-        let bands = max(g.sim_bands, 1u);
-        let z = (f32(band) + clamp(uvw.z, half, 1.0 - half)) / f32(bands);
-        return textureSampleLevel(sim_density, linear_samp, vec3<f32>(uvw.xy, z), level).r;
-    }
-    let z = (f32(slot) + clamp(uvw.z, half, 1.0 - half)) / f32(g.atlas_slots);
-    return textureSampleLevel(density_atlas, linear_samp, vec3<f32>(uvw.xy, z), level).r;
-}
-
-// A frame point in the volume's [0, 1]^3.
-fn volume_uvw(v: VolumeRow, p: vec3<f32>) -> vec3<f32> {
-    let u = vec3<f32>(dot(v.inv0.xyz, p) + v.inv0.w, dot(v.inv1.xyz, p) + v.inv1.w, dot(v.inv2.xyz, p) + v.inv2.w);
-    return u * 0.5 + 0.5;
-}
-
-// A frame vector as a uvw offset.
-fn volume_uvw_vector(v: VolumeRow, d: vec3<f32>) -> vec3<f32> {
-    return 0.5 * vec3<f32>(dot(v.inv0.xyz, d), dot(v.inv1.xyz, d), dot(v.inv2.xyz, d));
-}
-
-fn edge_weight(v: VolumeRow, uvw: vec3<f32>) -> f32 {
-    let edge = v.emission.w;
-    if edge <= 0.0 { return 1.0; }
-    let inside = vec3<f32>(1.0) - abs(uvw * 2.0 - 1.0);
-    return smoothstep(0.0, edge, min(inside.x, min(inside.y, inside.z)));
-}
-
-// The ray's [enter, exit] in the volume, clipped to [t_min, t_max]; x >= y: none.
-fn volume_interval(v: VolumeRow, o: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32) -> vec2<f32> {
-    let b = volume_uvw(v, o) * 2.0 - 1.0;
-    let a = volume_uvw_vector(v, d) * 2.0;
-    var lo = t_min;
-    var hi = t_max;
-    for (var i = 0u; i < 3u; i++) {
-        if abs(a[i]) < 1e-9 {
-            if abs(b[i]) >= 1.0 { return vec2<f32>(1.0, 0.0); }
-        } else {
-            let t1 = (-1.0 - b[i]) / a[i];
-            let t2 = (1.0 - b[i]) / a[i];
-            lo = max(lo, min(t1, t2));
-            hi = min(hi, max(t1, t2));
-        }
-    }
-    return vec2<f32>(lo, hi);
 }
 
 // ── The volume in units of its largest side (the network's space) ────────────
@@ -280,6 +194,21 @@ fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha:
     return sum / 4.0;
 }
 
+// What the frame's other media let through of the sun (toward it `to_sun`)
+// to the frame point `at`, inside the volume at `uvw`: the clouds at the
+// point itself, the media in the scene where the light enters the volume,
+// since what the volume takes itself is `self_transmittance`'s.
+fn other_media_let_through(v: VolumeRow, p: Probes, at: vec3<f32>, uvw: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    let here = at - cameras[0].position_near.xyz;
+    var share = 1.0;
+    if sun_transmittance_is_of(sun_transmittance_frame.high, to_sun) { share *= sun_transmittance_high(here); }
+    if sun_transmittance_is_of(sun_transmittance_frame.low, to_sun) {
+        let side = 2.0 * max(v.extent.x, max(v.extent.y, v.extent.z));
+        share *= sun_transmittance_low(here + to_sun * (exit_units(uvw, p.wi) * side));
+    }
+    return share;
+}
+
 // The network's twelve inputs (`weights` mirrors them in its tests): four
 // light-ward transmittances, two ambient-occlusion shells, then the local
 // density, albedo, extinction, anisotropy, phase angle and near-field step.
@@ -330,17 +259,10 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
     let v = volume_rows[index];
-    var slot = NONE;
-    var band = NO_BAND;
-    if v.shape_key == SIMULATED_SHAPE_KEY || v.shape_key == LIQUID_SHAPE_KEY {
-        // A simulated or liquid volume's density is its band of the
-        // simulation's texture; beyond the bands there is no medium to draw.
-        if index >= MAX_SIM_VOLUMES { return; }
-        band = index;
-    } else {
-        slot = slot_of(v.shape_key);
-        if slot == NONE { return; }
-    }
+    let source = density_source(v, index);
+    if !source.found { return; }
+    let slot = source.slot;
+    let band = source.band;
     let steps = clamp(g.steps, 8u, MAX_STEPS);
     let dt = (t1 - t0) / f32(steps);
     if dt <= 0.0 { return; }
@@ -411,6 +333,9 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             if !sun_tested {
                 sun_tested = true;
                 sun_visible = shadowed(sun, station_pos);
+                if any(sun_visible > vec3<f32>(0.0)) {
+                    sun_visible *= other_media_let_through(v, p, station_pos, volume_uvw(v, station_pos), to_sun);
+                }
             }
             let visible = sun_visible;
             if any(visible > vec3<f32>(0.0)) {
