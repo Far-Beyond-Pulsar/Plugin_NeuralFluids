@@ -15,6 +15,7 @@ use helio_core::gpu_cache::GpuCache;
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 use helio_core::graph::SceneContent;
 use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{air_light, gbuffer, history, media};
 use helio_light_api::{SCENE_LIGHTS, SHADOW_ATLAS, SHADOW_MATRICES, STATIC_SHADOW_ATLAS};
@@ -78,6 +79,8 @@ pub struct NeuralFluidsPorts {
     /// What the frame's media take from the sun; blank, nothing does.
     sun_map: Port<Texture>,
     sun_frame: Port<Buffer>,
+    /// The atmosphere, for what it leaves of the sun; blank, all of it.
+    sky_frame: Port<Buffer>,
     shadows: Option<ShadowPorts>,
     rays: Option<RayOccluderPorts>,
     reprojection: Option<Opt<Buffer>>,
@@ -96,6 +99,7 @@ impl NeuralFluidsPorts {
             density_bands: io.optional("density_bands", DENSITY_BANDS),
             sun_map: io.optional("sun_transmittance_map", sun_transmittance::MAP),
             sun_frame: io.optional("sun_transmittance_frame", sun_transmittance::FRAME),
+            sky_frame: io.optional("sky_frame", SKY_FRAME),
             shadows: shadows.then(|| ShadowPorts {
                 atlas: io.maybe("shadow_atlas", SHADOW_ATLAS),
                 static_atlas: io.maybe("static_shadow_atlas", STATIC_SHADOW_ATLAS),
@@ -245,10 +249,11 @@ pub(crate) fn traced_march_source(binding: helio_mats::MaterialBindingConfig) ->
 impl NeuralFluidsPass {
     /// The snippets the march's shader reads, its lights cut by the shadow
     /// maps.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 11] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 12] {
         [
             media::SNIPPET,
             air_light::SNIPPET,
+            SKY_SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
@@ -268,6 +273,7 @@ impl NeuralFluidsPass {
         snippets.extend([
             media::SNIPPET,
             air_light::SNIPPET,
+            SKY_SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_frame_api::rays::stream::SNIPPET,
             helio_light_api::LIGHT_RAY_SNIPPET,
@@ -402,6 +408,7 @@ impl NeuralFluidsPass {
             entry(17, compute, uniform),
             entry(18, compute, texture_ty(float(false), d2)),
             entry(19, compute, uniform),
+            entry(20, compute, uniform),
         ];
         if occluders.is_none() {
             march_entries.extend([
@@ -735,6 +742,7 @@ impl RenderPass for NeuralFluidsPass {
         };
         let sun_map = ctx.view(self.io.sun_map).clone();
         let sun_frame = ctx.buffer(self.io.sun_frame).clone();
+        let sky_frame = ctx.buffer(self.io.sky_frame).clone();
         self.cache.end_frame();
         let group = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
             self.cache.bind_group(
@@ -763,6 +771,7 @@ impl RenderPass for NeuralFluidsPass {
             bind(17, density_frame.as_entire_binding()),
             bind(18, view(&sun_map)),
             bind(19, sun_frame.as_entire_binding()),
+            bind(20, sky_frame.as_entire_binding()),
         ];
         if self.occluders.is_none() {
             march_entries.extend([

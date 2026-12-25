@@ -18,8 +18,14 @@ use helio_core::{
 use helio_frame_api::air_light;
 use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::collision::{shape, PlacedCollider};
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_FRAME_BYTES};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media::{LayerRows, Media};
+use helio_frame_api::rays::stream::{
+    RayClass, SceneHit, SceneRay, Stream, StreamBuffers, StreamPorts, TracerId,
+};
+use helio_light_api::{GpuLight, LightType, SCENE_LIGHTS};
+use helio_pass_neural_fluids::rays::NeuralFluidsRaysPass;
 use helio_pass_neural_fluids::{
     NeuralFluidsDensityPass, NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
     NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_OBSTACLE_ROWS,
@@ -362,6 +368,68 @@ impl RenderPass for EvenAirLight {
     }
 }
 
+/// km: the test planet's radius and its air's top.
+const GROUND: f32 = 6360.0;
+const AIR_TOP: f32 = 6460.0;
+/// What its air absorbs per km, by channel, the same at every height.
+const AIR_ABSORBS: [f32; 3] = [0.001, 0.004, 0.008];
+
+/// Stands for the atmosphere: the eye on the ground under air that only
+/// absorbs ([`AIR_ABSORBS`]).
+struct Atmosphere {
+    decls: Vec<PortDecl>,
+    frame: Port<Buffer>,
+    buffer: wgpu::Buffer,
+}
+
+impl Atmosphere {
+    fn new(device: &wgpu::Device) -> Self {
+        use wgpu::util::DeviceExt;
+        // `SkyFrame`: the planet's centre from the eye, active; the sun's
+        // cosine; then `SkyMedium`.
+        let mut words = vec![0.0_f32; SKY_FRAME_BYTES as usize / 4];
+        words[..4].copy_from_slice(&[0.0, -GROUND, 0.0, 1.0]);
+        words[7] = 0.004675_f32.cos();
+        let medium = &mut words[16..44];
+        medium[7] = 1.0;
+        medium[11] = 1e9;
+        medium[12..15].copy_from_slice(&AIR_ABSORBS);
+        medium[23] = 1.0;
+        medium[24..26].copy_from_slice(&[GROUND, AIR_TOP]);
+        medium[27] = f32::from_bits(1);
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky frame"),
+            contents: bytemuck::cast_slice(&words),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+        });
+        let mut io = Io::default();
+        let frame = io.publish("sky_frame", SKY_FRAME);
+        Self { decls: io.into_ports(), frame, buffer }
+    }
+
+    /// What it leaves of a sun `cos_zenith` from straight up.
+    fn leaves(cos_zenith: f32) -> [f32; 3] {
+        let across = GROUND * GROUND * (1.0 - cos_zenith * cos_zenith);
+        let through = (AIR_TOP * AIR_TOP - across).sqrt() - GROUND * cos_zenith;
+        AIR_ABSORBS.map(|absorbs| (-absorbs * through).exp())
+    }
+}
+
+impl RenderPass for Atmosphere {
+    fn name(&self) -> &'static str {
+        "NeuralFluidsTestAtmosphere"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_buffer(self.frame, &self.buffer);
+    }
+    fn execute(&mut self, _ctx: &mut PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+}
+
 /// Stands for the owner of the frame's sun: places the low part of the sun
 /// transmittance round the eye along the light from `toward` and empties it.
 struct Sun {
@@ -474,12 +542,18 @@ impl RenderPass for Sun {
 }
 
 /// What a harness's scene holds beside its volumes.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Light {
+    /// Rays that cross the media, traced each frame.
+    rays: Vec<SceneRay>,
     /// The light the air holds, everywhere.
     air: Option<[f32; 3]>,
     /// The way to the sun whose low media maps the volumes draw into.
     sun: Option<Vec3>,
+    /// A white sun in the light list, by the way to it.
+    white_sun: Option<Vec3>,
+    /// The frame has an [`Atmosphere`].
+    atmosphere: bool,
 }
 
 /// What the colliders did to a solver's grid.
@@ -558,11 +632,51 @@ struct Harness {
     depth: wgpu::TextureView,
     output: wgpu::Buffer,
     rows: wgpu::Buffer,
+    lights: Option<wgpu::Buffer>,
     obstacles: Option<wgpu::Buffer>,
     /// The obstacle rows' content generation (the join's, when it writes).
     obstacles_generation: u64,
     sun: Option<sun_transmittance::Maps>,
+    /// The hits of the light's rays.
+    hits: Option<wgpu::Buffer>,
     time: f32,
+}
+
+/// Stands for a consumer of ray streams: the same rays each frame, their
+/// hits emptied.
+struct Rays {
+    decls: Vec<PortDecl>,
+    ports: StreamPorts,
+    stream: Stream,
+    buffers: StreamBuffers,
+}
+
+impl Rays {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, rays: &[SceneRay]) -> Self {
+        let stream = Stream::new("test_rays", RayClass::Nearest, rays.len() as u32).through_media();
+        let buffers = StreamBuffers::new(device, &stream);
+        buffers.set_count(queue, rays.len() as u32);
+        queue.write_buffer(&buffers.rays, 0, bytemuck::cast_slice(rays));
+        let mut io = Io::default();
+        let ports = stream.declare_owner(&mut io);
+        Self { decls: io.into_ports(), ports, stream, buffers }
+    }
+}
+
+impl RenderPass for Rays {
+    fn name(&self) -> &'static str {
+        "NeuralFluidsTestRays"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn publish(&self, io: &mut helio_core::PassIo<'_>) {
+        self.buffers.publish(&self.ports, io);
+    }
+    fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
+        self.buffers.clear(&mut ctx.graphics_cmds());
+        Ok(())
+    }
 }
 
 impl Harness {
@@ -624,6 +738,19 @@ impl Harness {
         if let Some(light) = light.air {
             graph.add_pass(Box::new(EvenAirLight::new(&device, &queue, light)));
         }
+        if light.atmosphere {
+            graph.add_pass(Box::new(Atmosphere::new(&device)));
+        }
+        let lights = light.white_sun.map(|toward| {
+            let sun = GpuLight {
+                light_type: LightType::Directional as u32,
+                direction_outer: (-toward.normalize()).extend(0.0).to_array(),
+                color_intensity: [1.0, 1.0, 1.0, 10.0],
+                shadow_index: u32::MAX,
+                ..Default::default()
+            };
+            buffer("lights", bytemuck::bytes_of(&sun), storage)
+        });
         let mut density = NeuralFluidsDensityPass::new(&device, settings);
         let sun = light.sun.map(|toward| {
             let sun = Sun::new(&device, toward);
@@ -638,6 +765,14 @@ impl Harness {
         let march = Shared::new(NeuralFluidsPass::new(&device, settings, false));
         let (density_handle, fluids) = (density.pass.clone(), march.pass.clone());
         graph.add_pass(Box::new(density));
+        let hits = (!light.rays.is_empty()).then(|| {
+            let rays = Rays::new(&device, &queue, &light.rays);
+            let tracer = NeuralFluidsRaysPass::new(&device, &rays.stream, TracerId(1));
+            let hits = rays.buffers.hits.clone();
+            graph.add_pass(Box::new(rays));
+            graph.add_pass(Box::new(tracer));
+            hits
+        });
         graph.add_pass(Box::new(march));
         let media = Media {
             layers: vec![LayerRows {
@@ -682,7 +817,7 @@ impl Harness {
             projection: SceneBufferProjection::empty(),
             frame: 0,
         };
-        Harness { device, queue, scene, graph, fluids, density: density_handle, target, depth, output, rows, obstacles, obstacles_generation: 1, sun, time: 0.0 }
+        Harness { device, queue, scene, graph, fluids, density: density_handle, target, depth, output, rows, lights, obstacles, obstacles_generation: 1, sun, hits, time: 0.0 }
     }
 
     /// New obstacle rows (as many as the harness was made with), as the join
@@ -735,6 +870,17 @@ impl Harness {
                 content_generation: 1,
             },
         )];
+        if let Some(lights) = &self.lights {
+            handles.push((
+                SCENE_LIGHTS.key(),
+                BufferHandle {
+                    buffer: lights.clone(),
+                    epoch: 1,
+                    row_bytes: std::mem::size_of::<GpuLight>() as u64,
+                    content_generation: 1,
+                },
+            ));
+        }
         if let Some(o) = &self.obstacles {
             handles.push((
                 NEURAL_FLUIDS_OBSTACLE_ROWS.key(),
@@ -762,6 +908,16 @@ impl Harness {
 
     fn density(&self) -> MutexGuard<'_, NeuralFluidsDensityPass> {
         self.density.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Frames of no time until the rows' shapes are loaded and marched.
+    fn load_shapes(&mut self) {
+        let started = std::time::Instant::now();
+        while self.pass().is_quiet() {
+            assert!(started.elapsed().as_secs() < 300, "the shape never came");
+            self.frame(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Frames of no time until the solver for row 0 is live and its band
@@ -1389,13 +1545,8 @@ fn puff(albedo: f32, light: [f32; 3]) -> Option<Vec<[f32; 4]>> {
         emission: [0.0; 4],
         ..volume(Vec3::Y, Vec3::ONE, shape, Default::default())
     };
-    let mut h = Harness::lit(device, queue, &[row], &[], Light { air: Some(light), sun: None });
-    let started = std::time::Instant::now();
-    while h.pass().is_quiet() {
-        assert!(started.elapsed().as_secs() < 300, "the shape never came");
-        h.frame(0.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    let mut h = Harness::lit(device, queue, &[row], &[], Light { air: Some(light), ..Default::default() });
+    h.load_shapes();
     // The march's jitter averaged over the frames.
     for _ in 0..12 {
         h.frame(0.0);
@@ -1463,14 +1614,9 @@ fn even_shape() -> u32 {
 /// A harness of `rows` under the sun from `toward`, their shapes loaded.
 fn under_the_sun(rows: &[NeuralFluidsVolumeRow], toward: Vec3) -> Option<Harness> {
     let (device, queue) = gpu()?;
-    let light = Light { air: None, sun: Some(toward) };
+    let light = Light { sun: Some(toward), ..Default::default() };
     let mut h = Harness::lit(device, queue, rows, &[], light);
-    let started = std::time::Instant::now();
-    while h.pass().is_quiet() {
-        assert!(started.elapsed().as_secs() < 300, "the shape never came");
-        h.frame(0.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    h.load_shapes();
     h.frame(0.0);
     Some(h)
 }
@@ -1535,4 +1681,104 @@ fn the_sun_fades_along_its_way_through_smoke() {
         let want = (-depth).exp();
         assert!((seen[0] - want).abs() < 0.005, "{depth} m in: {}, want {want}", seen[0]);
     }
+}
+
+/// What a white sun adds to the image of a box of smoke, the network's
+/// scattering included, is what the atmosphere leaves of it: without one the
+/// sun's own white, with one its colour.
+#[test]
+fn smoke_takes_the_colour_the_air_leaves_of_the_sun() {
+    let toward = Vec3::new(0.0, 0.3, (1.0_f32 - 0.09).sqrt());
+    let mut row = volume(Vec3::Y, Vec3::ONE, even_shape(), Default::default());
+    row.density = 1.0;
+    row.albedo = [0.9, 0.9, 0.9, 1.0];
+    let middle = |light: Light| {
+        let (device, queue) = gpu()?;
+        let mut h = Harness::lit(device, queue, &[row], &[], light);
+        h.load_shapes();
+        h.frame(0.0);
+        let [r, g, b, _] = h.image()[((HEIGHT / 2) * WIDTH + WIDTH / 2) as usize];
+        Some(Vec3::new(r, g, b))
+    };
+    let Some(unlit) = middle(Light::default()) else {
+        return;
+    };
+    let lit = |atmosphere| {
+        let light = Light { white_sun: Some(toward), atmosphere, ..Default::default() };
+        middle(light).expect("a device") - unlit
+    };
+    let (bare, through_air) = (lit(false), lit(true));
+    let left = Vec3::from_array(Atmosphere::leaves(toward.y));
+    println!("the sun adds {bare}, through the air {through_air}; the air leaves {left}");
+    assert!(bare.min_element() > 0.1, "the sun lights the smoke: {bare}");
+    // Half floats, read as the difference of two images.
+    assert!((bare / bare.x - Vec3::ONE).abs().max_element() < 0.01, "a white sun: {bare}");
+    assert!(left.x / left.z > 2.0, "the sun this tests is a warm one: {left}");
+    assert!((through_air / bare / left - Vec3::ONE).abs().max_element() < 0.02, "{through_air} of {bare}, the air leaves {left}");
+}
+
+/// The volumes as rays meet them: as many get through as the march's image
+/// shows of what lies behind, where the shape is thin, dense and broken, and
+/// where two volumes overlap.
+#[test]
+fn rays_get_through_smoke_as_the_image_shows() {
+    use helio_pass_neural_fluids::{presets::VolumeKind, shapes};
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let shape = shapes::register(shapes::ShapeSource::Preset { kind: VolumeKind::Blobs, seed: 0 });
+    let black = |centre, half, density| NeuralFluidsVolumeRow {
+        density,
+        albedo: [0.0, 0.0, 0.0, 1.0],
+        emission: [0.0; 4],
+        ..volume(centre, half, shape, Default::default())
+    };
+    let rows = [
+        black(Vec3::new(-0.3, 1.0, 0.0), Vec3::ONE, 2.5),
+        black(Vec3::new(0.5, 1.1, -0.4), Vec3::new(1.0, 0.8, 1.2), 1.5),
+    ];
+    // A coarse grid of the image's pixels, many rays each, spread over it.
+    const STEP: u32 = 12;
+    const EACH: u32 = 4096;
+    let eye = Vec3::new(0.0, 1.0, 4.6);
+    let tan = (0.75_f32 * 0.5).tan();
+    let pixels: Vec<(u32, u32)> = (0..HEIGHT / STEP)
+        .flat_map(|y| (0..WIDTH / STEP).map(move |x| (x * STEP + STEP / 2, y * STEP + STEP / 2)))
+        .collect();
+    let rays = pixels
+        .iter()
+        .flat_map(|&(x, y)| {
+            (0..EACH).map(move |i| {
+                let (u, v) = ((i % 64) as f32 / 64.0, (i / 64) as f32 / 64.0);
+                let x = ((x as f32 + u) / WIDTH as f32 * 2.0 - 1.0) * tan * WIDTH as f32 / HEIGHT as f32;
+                let y = (1.0 - (y as f32 + v) / HEIGHT as f32 * 2.0) * tan;
+                let dir = Vec3::new(x, y, -1.0).normalize();
+                SceneRay::new(eye.to_array(), 100.0, dir.to_array(), 0)
+            })
+        })
+        .collect();
+    let mut h = Harness::lit(device, queue, &rows, &[], Light { rays, ..Default::default() });
+    h.load_shapes();
+    for _ in 0..12 {
+        h.frame(0.0);
+    }
+    let image = h.image();
+    let hits: Vec<SceneHit> = h.read(h.hits.as_ref().expect("made with rays"));
+    let (mut bias, mut crossed) = (0.0_f32, 0);
+    for (&(x, y), hits) in pixels.iter().zip(hits.chunks(EACH as usize)) {
+        let through = hits.iter().filter(|hit| hit.t <= 0.0).count() as f32 / EACH as f32;
+        let shown = image[(y * WIDTH + x) as usize][0] / image[0][0];
+        if shown > 0.999 && through == 1.0 {
+            continue;
+        }
+        crossed += 1;
+        bias += through - shown;
+        // A pixel's own draws: a deviation of at most 0.008; the march's 64
+        // steps and its history, the rest.
+        assert!((through - shown).abs() < 0.05, "pixel {x}, {y}: {through}, shown {shown}");
+    }
+    let bias = bias / crossed as f32;
+    println!("{crossed} pixels of smoke, mean difference {bias}");
+    assert!(crossed > 40, "{crossed}");
+    assert!(bias.abs() < 0.005, "{bias}");
 }

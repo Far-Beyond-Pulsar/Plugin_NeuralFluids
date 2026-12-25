@@ -850,7 +850,7 @@ fn march_volume(ro: vec3<f32>, rd: vec3<f32>, t_end: f32, jitter: f32, behind: v
                 vis = 1.0;
                 for (var c = 0u; c < min(P.size.z, 16u); c++) { vis *= col_soft(c, pos); }
                 if network && alpha > 1e-5 && taken > 1e-6 {
-                    ms = mlp_eval(encode_inputs(probes, uvw, e, peak, alpha, g_aniso, dot(to_sun, -rd)));
+                    ms = mlp_eval(encode_inputs(probes, uvw, e, peak, alpha, g_aniso, dot(to_sun, rd)));
                 }
                 ms_valid = true;
                 since = 0u;

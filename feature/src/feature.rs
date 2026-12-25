@@ -8,6 +8,7 @@ use std::sync::Arc;
 use helio_feature_api::{pass_node, BuildEnv, Feature, FeatureRegistrar};
 use helio_frame_api::history::{self, Need};
 use helio_frame_api::lighting::sun_transmittance::{self, LOW_MEDIA_ORDER};
+use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::{
@@ -39,6 +40,7 @@ impl Feature for NeuralFluidsFeature {
                 sun_transmittance::casts(env, &[NEURAL_FLUIDS_VOLUMES]);
             }
         }));
+        registrar.medium_tracer(crate::rays::tracer());
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
         registrar.consumes(crate::NEURAL_FLUIDS_VOLUME_ROWS);
         registrar.consumes(crate::NEURAL_FLUIDS_OBSTACLE_ROWS);

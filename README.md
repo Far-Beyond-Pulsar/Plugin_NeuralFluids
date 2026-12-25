@@ -61,7 +61,7 @@ trained the learned components, measured them against that core on real solver s
 |---|---|
 | **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](sim/nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
 | **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](sim/nf_upres/RESULTS.md) | Helps a little: the round-2 2x net is 12.5 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Not loaded by default: the solver's `Upsampler` hook defaults to trilinear and the engine does not build the upscaler. |
-| **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is; GPU/CPU parity tested, on/off switch measured (15-35 percent of render time). No comparison to a reference path tracer exists yet. |
+| **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is; GPU/CPU parity tested, on/off switch measured (15-35 percent of render time). Against a path tracer of the same volumes, smoke in the sun is typically 10 percent off, at worst 28 (`feature/tests/multiple_scattering.rs`). |
 
 The default configuration is therefore the fast, accurate classical path. In the engine, the learned projection is not
 built in at all (see [Future work](#future-work)).
@@ -286,6 +286,7 @@ flowchart LR
     M --> T[temporal<br/>reproject + clamp]
   end
   L[lights, and shadow maps<br/>or the meshes' rays] --> V
+  A[the atmosphere: the colour<br/>it leaves of the sun] --> M
   I[the light the air holds:<br/>sky and bounce] --> M
   L --> M
   T -->|light, opacity,<br/>mean distance| O[Helio's media composite]
@@ -327,8 +328,12 @@ multiple = (w1 · albedo + w2 · albedo²) · sun_radiance
 
 Accuracy, measured in the training repository (`neural-volumetric-renderer`), not in this plugin: against a 256-path
 Monte Carlo reference on two volumes, mean multiple-scattering 0.00182 (network) vs 0.00209 (reference), mean relative
-error 0.088. That check used that renderer's marcher and lighting; the network has not been compared to a reference path
-tracer inside this plugin. Turning the network off saves 15-35 percent of render time (measured in `sim/`).
+error 0.088. That check used that renderer's marcher and lighting. In this plugin,
+`feature/tests/multiple_scattering.rs` traces the light through three presets with the sun behind and ahead: typically
+10 percent off, at worst 28 (dense, white, backlit smoke, too bright). Input 11 is 1 with the sun straight ahead, as
+in the phase function: until this test both marches gave the network its opposite, and smoke that scatters forward was
+up to twice too bright with the sun behind the camera and too dark against it. Turning the network off saves 15-35
+percent of render time (measured in `sim/`).
 
 ## Performance
 
@@ -384,8 +389,9 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - **Known bug, not yet fixed:** in the editor, on a large outdoor level, enabling volumes turned the sky black and the
   medium did not appear. With the volumes disabled or the plugin off, the same view rendered correctly. The cause is not
   known.
-- One sun. The light from all sides (the sky's, and with GI the scene's bounce: Helio's `air_light`) is single
-  scattering, dimmed only by what the volume itself absorbs of it.
+- One sun. The light from all sides (the sky's, and with GI the scene's bounce: Helio's `air_light`) counts as even: its
+  mean over all directions, scattered as often as it is in the volume (Helio's `media_lit_evenly`), so smoke is no
+  brighter on the side of the brighter sky.
 - Lamps give single scattering only (the network was trained for one distant light).
 - Volumes shadow each other and the scene from the sun alone, not from lamps, and the ground only in a level with an
   atmosphere. Two volumes on one line of sunlight count as one spread between them for what stands in the gap.

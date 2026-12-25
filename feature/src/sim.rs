@@ -74,7 +74,7 @@ const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
 /// The band's resampling: a gas's density is its extinction (species fraction
 /// times the species' extinction, 1 = the volume's `density`); a liquid's is
 /// its particle density, 1 where the pool is as dense as seeded.
-const GAS_MAX: f32 = 16.0;
+pub(crate) const GAS_MAX: f32 = 16.0;
 const LIQUID_MAX: f32 = 1.0;
 
 /// `BandParams` in `shaders/neural_fluids_band.wgsl`.

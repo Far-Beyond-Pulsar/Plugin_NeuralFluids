@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use frame_media
 //!use frame_air_light
+//!use frame_sky
 //!use light_list
 //!use shadow_atlas
 //!use shadow_lookup
@@ -16,13 +17,13 @@
 // Bounded volumes of participating medium (it dims what is behind it, `color * T + S`).
 // The density is a shape in a 3D atlas; the sun's single scattering is
 // analytic (shadow maps, the volume's own transmittance toward the sun and
-// what the frame's other media take from it) and
+// what the atmosphere and the frame's other media take from it) and
 // its multiple scattering comes from the frozen network, which sees the same
 // twelve probes it was trained on: it works in units of the volume's largest
 // side, so a cube reads exactly as in training. Point and spot lights give
 // single scattering only (the network was trained on one distant light). What
 // arrives from all sides (the sky, the scene's bounce) is the frame's
-// `air_light`, dimmed by what the volume absorbs of it on the way in
+// `air_light`, as much of it as the volume holds there
 // (`surroundings_reaching`).
 //
 // Every loop has a constant bound.
@@ -74,6 +75,7 @@ struct Resolved {
 // What the frame's other media take from the sun.
 @group(0) @binding(18) var sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(19) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
+@group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
 
 // ── Resolve: the sun, and each volume's local lights ─────────────────────────
 
@@ -162,18 +164,15 @@ fn self_transmittance(slot: u32, band: u32, p: Probes, uvw: vec3<f32>) -> f32 {
     return exp(-min(tau * p.sigma_t * seg, 60.0));
 }
 
-// The share of an even light around the volume that reaches `uvw`: four wide
+// What the volume scatters at `uvw` back along `ray_dir` of an even light
+// around it (`media_lit_evenly`): the way out is looked at along four wide
 // cones (a tetrahedron's directions), each of three coarse probes, longer and
-// coarser the farther out. What a medium scatters is not lost to an even
-// light, only what it absorbs, so the way out counts as much shorter the
-// higher the albedo `alpha`: the similarity relation's
-// sqrt((1 - alpha) (1 - alpha g)) (van de Hulst), 0 for a medium that absorbs
-// nothing, which under an even light looks like that light.
-fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha: f32, g_aniso: f32) -> f32 {
-    let absorbed = sqrt(max((1.0 - alpha) * (1.0 - alpha * g_aniso), 0.0)) * p.sigma_t;
-    if absorbed <= 1e-4 { return 1.0; }
+// coarser the farther out.
+fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, albedo: vec3<f32>, g_aniso: f32, ray_dir: vec3<f32>) -> vec3<f32> {
+    let turned = media_turned(albedo, g_aniso);
     let inside = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0));
-    var sum = 0.0;
+    var reached = vec3<f32>(0.0);
+    var seen = vec4<f32>(0.0);
     for (var k = 0u; k < 4u; k++) {
         let turn = vec3<f32>(select(1.0, -1.0, k == 1u || k == 2u), select(1.0, -1.0, k == 1u || k == 3u),
             select(1.0, -1.0, k == 2u || k == 3u)) * 0.57735027;
@@ -189,9 +188,20 @@ fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha:
             from_here = to;
             to *= 3.0;
         }
-        sum += exp(-min(depth * absorbed, 60.0));
+        let let_in = exp(-min(depth * p.sigma_t * turned.extinction, vec3<f32>(60.0)));
+        reached += let_in / 4.0;
+        seen += helio_hg_phase(dot(d, ray_dir), g_aniso) * vec4<f32>(let_in, 1.0);
     }
-    return sum / 4.0;
+    return media_lit_evenly(turned, reached, seen.rgb / seen.w);
+}
+
+// What the atmosphere leaves of the sun on its way to `at`, by channel: what
+// surfaces take (`light_air` in the lights' `light_incidence`), so a volume and
+// the ground under it are lit by one sun. 1 for a sun of another space
+// (`light_space`) and without an atmosphere.
+fn sun_air(sun: GpuLight, at: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
+    if light_space(sun) != 0u { return vec3<f32>(1.0); }
+    return sky_transmittance_towards(sky_frame, (at - cameras[0].position_near.xyz) * 0.001, to_sun);
 }
 
 // What the frame's other media let through of the sun (toward it `to_sun`)
@@ -275,14 +285,19 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
     var sun: GpuLight;
     var to_sun = vec3<f32>(0.0, 1.0, 0.0);
     var sun_radiance = vec3<f32>(0.0);
+    // Between the view ray and the way to the sun: 1 with the sun ahead.
+    var sun_cosine = 0.0;
     var sun_phase = 0.0;
     var p: Probes;
     if has_sun {
         sun = lights[resolved.sun];
-        let arrival = light_arrival(sun, ray.origin + ray.dir * t0);
+        // The air changes over kilometres: once for the ray's whole stretch.
+        let middle = ray.origin + ray.dir * (0.5 * (t0 + t1));
+        let arrival = light_arrival(sun, middle);
         to_sun = arrival.L;
-        sun_radiance = arrival.radiance * intensity;
-        sun_phase = helio_hg_phase(dot(ray.dir, to_sun), aniso);
+        sun_radiance = arrival.radiance * sun_air(sun, middle, to_sun) * intensity;
+        sun_cosine = dot(ray.dir, to_sun);
+        sun_phase = helio_hg_phase(sun_cosine, aniso);
     }
     p = probes_for(v, to_sun);
     let lamps = min(resolved.vol_light_count[index], MAX_VOLUME_LIGHTS);
@@ -325,7 +340,7 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             lamps_tested = 0u;
             let station_t = dot(station_pos - ray.origin, ray.dir);
             surroundings = air_light_at(air_light, linear_samp, ray.uv, station_t * depth_per_metre)
-                * surroundings_reaching(slot, band, p, volume_uvw(v, station_pos), alpha, aniso);
+                * surroundings_reaching(slot, band, p, volume_uvw(v, station_pos), albedo, aniso, ray.dir);
         }
 
         var light = albedo * surroundings * intensity;
@@ -342,7 +357,7 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
                 light += albedo * sun_radiance * visible * (sun_phase * self_transmittance(slot, band, p, uvw));
                 if v.albedo.w > 0.0 && alpha > 1e-5 && taken > 1e-6 {
                     if !ms_valid || since >= interval {
-                        ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, dot(to_sun, -ray.dir)));
+                        ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, sun_cosine));
                         ms_valid = true;
                         since = 0u;
                     }
@@ -362,8 +377,11 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             }
             light += albedo * arrival.radiance * lamp_visible[k] * (intensity * phase);
         }
-        // Emission is per metre: what is emitted over the part of the step the medium lets out.
-        let emitted = v.emission.rgb * (ray.transmittance * rho * dt);
+        // Emission is per metre: what is emitted over the step, less what the
+        // rest of the step takes of it.
+        let depth = sigma * dt;
+        let let_out = select(1.0 - 0.5 * depth, (1.0 - keep) / depth, depth > 1e-3);
+        let emitted = v.emission.rgb * (ray.transmittance * rho * dt * let_out);
         let add = light * taken + emitted;
         ray.scatter += add;
         let lum = luminance(add) + 1e-6 * taken;

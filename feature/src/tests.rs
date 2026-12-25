@@ -122,6 +122,14 @@ fn the_shadow_shader_validates() {
 }
 
 #[test]
+fn the_rays_shader_validates_and_bounds_a_simulated_density() {
+    let source = include_str!("../shaders/neural_fluids_rays.wgsl");
+    validates(source, &crate::rays::RAYS_SNIPPETS);
+    let bound = format!("const SIM_DENSEST: f32 = {:.1};", crate::sim::GAS_MAX);
+    assert!(source.contains(&bound), "missing `{bound}`");
+}
+
+#[test]
 fn the_band_shader_validates() {
     validates(include_str!("../shaders/neural_fluids_band.wgsl"), &[]);
 }
