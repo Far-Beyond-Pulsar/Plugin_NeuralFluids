@@ -275,6 +275,8 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
     var sun: GpuLight;
     var to_sun = vec3<f32>(0.0, 1.0, 0.0);
     var sun_radiance = vec3<f32>(0.0);
+    // Between the view ray and the way to the sun: 1 with the sun ahead.
+    var sun_cosine = 0.0;
     var sun_phase = 0.0;
     var p: Probes;
     if has_sun {
@@ -282,7 +284,8 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
         let arrival = light_arrival(sun, ray.origin + ray.dir * t0);
         to_sun = arrival.L;
         sun_radiance = arrival.radiance * intensity;
-        sun_phase = helio_hg_phase(dot(ray.dir, to_sun), aniso);
+        sun_cosine = dot(ray.dir, to_sun);
+        sun_phase = helio_hg_phase(sun_cosine, aniso);
     }
     p = probes_for(v, to_sun);
     let lamps = min(resolved.vol_light_count[index], MAX_VOLUME_LIGHTS);
@@ -342,7 +345,7 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
                 light += albedo * sun_radiance * visible * (sun_phase * self_transmittance(slot, band, p, uvw));
                 if v.albedo.w > 0.0 && alpha > 1e-5 && taken > 1e-6 {
                     if !ms_valid || since >= interval {
-                        ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, dot(to_sun, -ray.dir)));
+                        ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, sun_cosine));
                         ms_valid = true;
                         since = 0u;
                     }
