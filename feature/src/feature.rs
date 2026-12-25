@@ -7,8 +7,7 @@ use helio_frame_api::history::{self, Need};
 use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::{
-    NeuralFluidsPass, NeuralFluidsSettings, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO,
-    NEURAL_FLUIDS_VOLUMES,
+    NeuralFluidsPass, NeuralFluidsPorts, NeuralFluidsSettings, NEURAL_FLUIDS_VOLUMES,
 };
 
 pub struct NeuralFluidsFeature;
@@ -42,7 +41,9 @@ impl Feature for NeuralFluidsFeature {
                         return Ok(());
                     }
                     let has_reprojection = history::request(build, Need::Reprojection)?;
-                    let air_light = air_light::request(build, &[NEURAL_FLUIDS_VOLUMES])?;
+                    // Makes the frame's volume of the light the air holds, when
+                    // something can light it; the pass reads its blank else.
+                    air_light::request(build, &[NEURAL_FLUIDS_VOLUMES])?;
                     let traced = helio_light_api::shadows_traced(build.env);
                     let (device, queue) = (build.env.device, build.env.queue);
                     let pass = if traced {
@@ -52,19 +53,17 @@ impl Feature for NeuralFluidsFeature {
                     };
                     build
                         .graph
-                        .add_pass(Box::new(pass.with_air_light(air_light)));
-                    media::publish_layer(
+                        .add_pass(Box::new(pass));
+                    media::join_layer(
                         build.env,
-                        media::MediaLayer {
-                            colour: NEURAL_FLUIDS_LAYER,
-                            info: NEURAL_FLUIDS_LAYER_INFO,
-                            metres: 1.0,
-                            in_scene_colour: false,
+                        media::LayerRows {
                             rows: &[NEURAL_FLUIDS_VOLUMES],
+                            in_scene_colour: false,
                         },
                     )
                 },
             )
+            .with_ports::<NeuralFluidsPorts>()
             .in_slot(Slot::Media, NEURAL_FLUIDS_ORDER),
         );
     }

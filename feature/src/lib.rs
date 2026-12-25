@@ -22,13 +22,9 @@ pub mod volume;
 pub mod weights;
 
 pub use feature::NeuralFluidsFeature;
-pub use pass::NeuralFluidsPass;
+pub use pass::{FluidsProbe, NeuralFluidsPass, NeuralFluidsPorts, NEURAL_FLUIDS_PROBE};
 pub use settings::{NeuralFluidsSettings, NEURAL_FLUIDS};
 
-/// Graph keys of the volumes as a layer of the frame's media
-/// (`helio_frame_api::media::MediaLayer`): light and opacity, and distances.
-pub const NEURAL_FLUIDS_LAYER: &str = "neural_fluids_layer";
-pub const NEURAL_FLUIDS_LAYER_INFO: &str = "neural_fluids_layer_info";
 /// The volume rows' buffer ([`NeuralFluidsVolumeRow`], [`MAX_VOLUMES`]).
 pub const NEURAL_FLUIDS_VOLUMES: &str = "neural_fluids_volumes";
 

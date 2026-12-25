@@ -6,20 +6,22 @@
 //! as a PNG into the target directory's scratch (`target/tmp/neural_fluids`)
 //! for a visual check. Skips without a GPU adapter.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use glam::Vec3;
-use helio_core::graph::{ResourceBuilder, ResourceSize};
+use helio_core::graph::ports::{Access, Io, Port, PortDecl, Ports, Texture};
+use helio_core::graph::PassIo;
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, PassContext, RenderPass, ResourceKey,
+    BufferHandle, Demands, GpuCameraUniforms, PassContext, PortReads, PrepareContext, RenderPass,
     SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::air_light;
+use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::collision::{shape, PlacedCollider};
-use helio_frame_api::media::{FrameMedia, MediaLayer};
+use helio_frame_api::media::{LayerRows, Media};
 use helio_pass_neural_fluids::{
     NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
-    NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO, NEURAL_FLUIDS_OBSTACLES,
+    NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_OBSTACLE_ROWS, NEURAL_FLUIDS_VOLUME_ROWS,
     NEURAL_FLUIDS_VOLUMES, SIMULATED_SHAPE_KEY,
 };
 
@@ -83,28 +85,47 @@ impl SceneInput for Scene {
 }
 
 /// The scene colour the volumes composite over: a plain sky.
-struct Sky;
+struct Sky {
+    decls: Vec<PortDecl>,
+    color: Port<Texture>,
+}
+
+struct SkyPorts {
+    color: Port<Texture>,
+}
+
+impl Ports for SkyPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            color: io.write("color", SCENE_COLOR, Access::ColorAttachment),
+        }
+    }
+}
+
+impl Sky {
+    fn new() -> Self {
+        let (decls, ports) = SkyPorts::declared(Vec::new());
+        Self {
+            decls,
+            color: ports.color,
+        }
+    }
+}
 
 impl RenderPass for Sky {
     fn name(&self) -> &'static str {
         "NeuralFluidsTestSky"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[helio_frame_api::color::SCENE_COLOR]
-    }
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.write_color_raw(helio_frame_api::color::SCENE_COLOR, FORMAT, ResourceSize::MatchSurface);
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
     fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
-        let view: &wgpu::TextureView = ctx
-            .registry
-            .get(ResourceKey::new(helio_frame_api::color::SCENE_COLOR))
-            .expect("the sky's target");
+        let view = ctx.view(self.color);
         let mut cmds = ctx.graphics_cmds();
         let _pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Test Sky"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
+                view: &view,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -121,32 +142,52 @@ impl RenderPass for Sky {
     }
 }
 
+struct ReadPorts {
+    color: Port<Texture>,
+}
+
+impl Ports for ReadPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            color: io.read("color", SCENE_COLOR),
+        }
+    }
+}
+
 /// Copies the composited image into a buffer.
 struct ReadHdr {
+    decls: Vec<PortDecl>,
+    color: Port<Texture>,
     pipeline: wgpu::ComputePipeline,
     output: wgpu::Buffer,
+}
+
+impl ReadHdr {
+    fn new(pipeline: wgpu::ComputePipeline, output: wgpu::Buffer) -> Self {
+        let (decls, ports) = ReadPorts::declared(Vec::new());
+        Self {
+            decls,
+            color: ports.color,
+            pipeline,
+            output,
+        }
+    }
 }
 
 impl RenderPass for ReadHdr {
     fn name(&self) -> &'static str {
         "NeuralFluidsTestReadback"
     }
-    fn reads(&self) -> &'static [&'static str] {
-        &[helio_frame_api::color::SCENE_COLOR]
-    }
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(helio_frame_api::color::SCENE_COLOR);
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
     fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
-        let view: &wgpu::TextureView = ctx
-            .registry
-            .get(ResourceKey::new(helio_frame_api::color::SCENE_COLOR))
-            .expect("the composited image");
+        let view = ctx.view(self.color);
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: self.output.as_entire_binding() },
             ],
         });
@@ -156,6 +197,50 @@ impl RenderPass for ReadHdr {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1);
         Ok(())
+    }
+}
+
+/// The pass in the graph, still in the test's hands: its solvers and density
+/// are read between frames.
+struct Shared {
+    decls: Vec<PortDecl>,
+    pass: Arc<Mutex<NeuralFluidsPass>>,
+}
+
+impl Shared {
+    fn new(pass: NeuralFluidsPass) -> Self {
+        Self {
+            decls: pass.ports().to_vec(),
+            pass: Arc::new(Mutex::new(pass)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, NeuralFluidsPass> {
+        self.pass.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl RenderPass for Shared {
+    fn name(&self) -> &'static str {
+        "NeuralFluids"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn declare_frame_demands(&mut self, ctx: &PrepareContext, demands: &mut Demands<'_>) {
+        self.lock().declare_frame_demands(ctx, demands);
+    }
+    fn prepare(&mut self, ctx: &PrepareContext) -> helio_core::Result<()> {
+        self.lock().prepare(ctx)
+    }
+    fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
+        self.lock().execute(ctx)
+    }
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        self.lock().publish(ports);
+    }
+    fn on_resize(&mut self, device: &wgpu::Device, size: helio_core::RenderSize) {
+        self.lock().on_resize(device, size);
     }
 }
 
@@ -208,8 +293,24 @@ fn sphere(centre: Vec3, radius: f32) -> PlacedCollider {
     }
 }
 
+struct AirPorts {
+    volume: Port<Texture>,
+}
+
+impl Ports for AirPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            volume: io.publish("air_light", air_light::VOLUME),
+        }
+    }
+}
+
 /// Stands for the frame's light in the air: the same everywhere.
-struct EvenAirLight(wgpu::TextureView);
+struct EvenAirLight {
+    decls: Vec<PortDecl>,
+    volume: Port<Texture>,
+    view: wgpu::TextureView,
+}
 
 impl EvenAirLight {
     /// `light` in powers of two (its halves' exponents alone).
@@ -232,7 +333,12 @@ impl EvenAirLight {
             wgpu::util::TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(&[r, g, b, 0]),
         );
-        Self(texture.create_view(&Default::default()))
+        let (decls, ports) = AirPorts::declared(Vec::new());
+        Self {
+            decls,
+            volume: ports.volume,
+            view: texture.create_view(&Default::default()),
+        }
     }
 }
 
@@ -240,13 +346,11 @@ impl RenderPass for EvenAirLight {
     fn name(&self) -> &'static str {
         "EvenAirLight"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[air_light::VOLUME]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_texture_binding(air_light::VOLUME, &self.0, "EvenAirLight");
-    }
-    fn execute(&mut self, _: &mut PassContext) -> helio_core::Result<()> {
+    fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
+        ctx.publish_view(self.volume, &self.view);
         Ok(())
     }
 }
@@ -321,6 +425,7 @@ struct Harness {
     queue: Arc<wgpu::Queue>,
     scene: Scene,
     graph: helio_core::RenderGraph,
+    fluids: Arc<Mutex<NeuralFluidsPass>>,
     target: wgpu::TextureView,
     depth: wgpu::TextureView,
     output: wgpu::Buffer,
@@ -386,32 +491,26 @@ impl Harness {
             ..NeuralFluidsSettings::default()
         };
         let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
-        graph.add_pass(Box::new(Sky));
-        let air = air_light.map(|light| {
+        graph.add_pass(Box::new(Sky::new()));
+        if let Some(light) = air_light {
             graph.add_pass(Box::new(EvenAirLight::new(&device, &queue, light)));
-            air_light::VOLUME
-        });
-        graph.add_pass(Box::new(
-            NeuralFluidsPass::new(&device, settings, false).with_air_light(air),
-        ));
-        let media = FrameMedia {
-            layers: vec![MediaLayer {
-                colour: NEURAL_FLUIDS_LAYER,
-                info: NEURAL_FLUIDS_LAYER_INFO,
-                metres: 1.0,
-                in_scene_colour: false,
+        }
+        let shared = Shared::new(NeuralFluidsPass::new(&device, settings, false));
+        let fluids = shared.pass.clone();
+        graph.add_pass(Box::new(shared));
+        let media = Media {
+            layers: vec![LayerRows {
                 rows: &[NEURAL_FLUIDS_VOLUMES],
+                in_scene_colour: false,
             }],
             ..Default::default()
         };
         graph.add_pass(Box::new(helio_pass_media_composite::MediaCompositePass::new(
             &device,
             FORMAT,
-            helio_frame_api::color::SCENE_COLOR,
-            None,
             media,
         )));
-        graph.add_pass(Box::new(ReadHdr { pipeline, output: output.clone() }));
+        graph.add_pass(Box::new(ReadHdr::new(pipeline, output.clone())));
         graph.lock(WIDTH, HEIGHT);
         let texture = |format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
             device
@@ -442,7 +541,7 @@ impl Harness {
             projection: SceneBufferProjection::empty(),
             frame: 0,
         };
-        Harness { device, queue, scene, graph, target, depth, output, rows, obstacles, obstacles_generation: 1, time: 0.0 }
+        Harness { device, queue, scene, graph, fluids, target, depth, output, rows, obstacles, obstacles_generation: 1, time: 0.0 }
     }
 
     /// New obstacle rows (as many as the harness was made with), as the join
@@ -471,7 +570,8 @@ impl Harness {
     /// Row 0's collider count, per-cell labels, per-cell collider record and
     /// face velocities.
     fn walls(&self) -> Walls {
-        let f = self.pass().simulations().fields(0).expect("a live solver");
+        let pass = self.pass();
+        let f = pass.simulations().fields(0).expect("a live solver");
         let records: Vec<[f32; 4]> = self.read(f.colliders);
         Walls {
             dims: f.dims.map(|d| d as usize),
@@ -486,7 +586,7 @@ impl Harness {
     /// One frame of `dt` seconds of the scene's clock.
     fn frame(&mut self, dt: f32) {
         let mut handles = vec![(
-            BufferKey::of(NEURAL_FLUIDS_VOLUMES),
+            NEURAL_FLUIDS_VOLUME_ROWS.key(),
             BufferHandle {
                 buffer: self.rows.clone(),
                 epoch: 1,
@@ -496,7 +596,7 @@ impl Harness {
         )];
         if let Some(o) = &self.obstacles {
             handles.push((
-                BufferKey::of(NEURAL_FLUIDS_OBSTACLES),
+                NEURAL_FLUIDS_OBSTACLE_ROWS.key(),
                 BufferHandle {
                     buffer: o.clone(),
                     epoch: 1,
@@ -515,15 +615,22 @@ impl Harness {
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
-    fn pass(&self) -> &NeuralFluidsPass {
-        self.graph.find_pass::<NeuralFluidsPass>().expect("the pass")
+    fn pass(&self) -> MutexGuard<'_, NeuralFluidsPass> {
+        self.fluids.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Frames of no time until the solver for row 0 is live and its band
     /// written (kernels compile off the frame, the rows arrive by readback).
     fn warm_up(&mut self) {
         let started = std::time::Instant::now();
-        while !(self.pass().simulations().is_live(0) && !self.pass().simulations().compiling()) {
+        loop {
+            let ready = {
+                let pass = self.pass();
+                pass.simulations().is_live(0) && !pass.simulations().compiling()
+            };
+            if ready {
+                break;
+            }
             assert!(started.elapsed().as_secs() < 300, "the solver never went live");
             self.frame(0.0);
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -544,7 +651,8 @@ impl Harness {
 
     /// The band of row 0: `SIDE^3` densities, x fastest.
     fn band(&self) -> Vec<f32> {
-        let texture = self.pass().sim_density().expect("a band");
+        let pass = self.pass();
+        let texture = pass.sim_density().expect("a band");
         let bytes_per_row = (SIDE * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
