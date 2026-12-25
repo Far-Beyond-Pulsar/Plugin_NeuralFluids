@@ -286,6 +286,7 @@ flowchart LR
     M --> T[temporal<br/>reproject + clamp]
   end
   L[lights, and shadow maps<br/>or the meshes' rays] --> V
+  A[the atmosphere: the colour<br/>it leaves of the sun] --> M
   I[the light the air holds:<br/>sky and bounce] --> M
   L --> M
   T -->|light, opacity,<br/>mean distance| O[Helio's media composite]

@@ -18,11 +18,13 @@ use helio_core::{
 use helio_frame_api::air_light;
 use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::collision::{shape, PlacedCollider};
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_FRAME_BYTES};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media::{LayerRows, Media};
 use helio_frame_api::rays::stream::{
     RayClass, SceneHit, SceneRay, Stream, StreamBuffers, StreamPorts, TracerId,
 };
+use helio_light_api::{GpuLight, LightType, SCENE_LIGHTS};
 use helio_pass_neural_fluids::rays::NeuralFluidsRaysPass;
 use helio_pass_neural_fluids::{
     NeuralFluidsDensityPass, NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
@@ -366,6 +368,68 @@ impl RenderPass for EvenAirLight {
     }
 }
 
+/// km: the test planet's radius and its air's top.
+const GROUND: f32 = 6360.0;
+const AIR_TOP: f32 = 6460.0;
+/// What its air absorbs per km, by channel, the same at every height.
+const AIR_ABSORBS: [f32; 3] = [0.001, 0.004, 0.008];
+
+/// Stands for the atmosphere: the eye on the ground under air that only
+/// absorbs ([`AIR_ABSORBS`]).
+struct Atmosphere {
+    decls: Vec<PortDecl>,
+    frame: Port<Buffer>,
+    buffer: wgpu::Buffer,
+}
+
+impl Atmosphere {
+    fn new(device: &wgpu::Device) -> Self {
+        use wgpu::util::DeviceExt;
+        // `SkyFrame`: the planet's centre from the eye, active; the sun's
+        // cosine; then `SkyMedium`.
+        let mut words = vec![0.0_f32; SKY_FRAME_BYTES as usize / 4];
+        words[..4].copy_from_slice(&[0.0, -GROUND, 0.0, 1.0]);
+        words[7] = 0.004675_f32.cos();
+        let medium = &mut words[16..44];
+        medium[7] = 1.0;
+        medium[11] = 1e9;
+        medium[12..15].copy_from_slice(&AIR_ABSORBS);
+        medium[23] = 1.0;
+        medium[24..26].copy_from_slice(&[GROUND, AIR_TOP]);
+        medium[27] = f32::from_bits(1);
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky frame"),
+            contents: bytemuck::cast_slice(&words),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+        });
+        let mut io = Io::default();
+        let frame = io.publish("sky_frame", SKY_FRAME);
+        Self { decls: io.into_ports(), frame, buffer }
+    }
+
+    /// What it leaves of a sun `cos_zenith` from straight up.
+    fn leaves(cos_zenith: f32) -> [f32; 3] {
+        let across = GROUND * GROUND * (1.0 - cos_zenith * cos_zenith);
+        let through = (AIR_TOP * AIR_TOP - across).sqrt() - GROUND * cos_zenith;
+        AIR_ABSORBS.map(|absorbs| (-absorbs * through).exp())
+    }
+}
+
+impl RenderPass for Atmosphere {
+    fn name(&self) -> &'static str {
+        "NeuralFluidsTestAtmosphere"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_buffer(self.frame, &self.buffer);
+    }
+    fn execute(&mut self, _ctx: &mut PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+}
+
 /// Stands for the owner of the frame's sun: places the low part of the sun
 /// transmittance round the eye along the light from `toward` and empties it.
 struct Sun {
@@ -486,6 +550,10 @@ struct Light {
     air: Option<[f32; 3]>,
     /// The way to the sun whose low media maps the volumes draw into.
     sun: Option<Vec3>,
+    /// A white sun in the light list, by the way to it.
+    white_sun: Option<Vec3>,
+    /// The frame has an [`Atmosphere`].
+    atmosphere: bool,
 }
 
 /// What the colliders did to a solver's grid.
@@ -564,6 +632,7 @@ struct Harness {
     depth: wgpu::TextureView,
     output: wgpu::Buffer,
     rows: wgpu::Buffer,
+    lights: Option<wgpu::Buffer>,
     obstacles: Option<wgpu::Buffer>,
     /// The obstacle rows' content generation (the join's, when it writes).
     obstacles_generation: u64,
@@ -669,6 +738,19 @@ impl Harness {
         if let Some(light) = light.air {
             graph.add_pass(Box::new(EvenAirLight::new(&device, &queue, light)));
         }
+        if light.atmosphere {
+            graph.add_pass(Box::new(Atmosphere::new(&device)));
+        }
+        let lights = light.white_sun.map(|toward| {
+            let sun = GpuLight {
+                light_type: LightType::Directional as u32,
+                direction_outer: (-toward.normalize()).extend(0.0).to_array(),
+                color_intensity: [1.0, 1.0, 1.0, 10.0],
+                shadow_index: u32::MAX,
+                ..Default::default()
+            };
+            buffer("lights", bytemuck::bytes_of(&sun), storage)
+        });
         let mut density = NeuralFluidsDensityPass::new(&device, settings);
         let sun = light.sun.map(|toward| {
             let sun = Sun::new(&device, toward);
@@ -735,7 +817,7 @@ impl Harness {
             projection: SceneBufferProjection::empty(),
             frame: 0,
         };
-        Harness { device, queue, scene, graph, fluids, density: density_handle, target, depth, output, rows, obstacles, obstacles_generation: 1, sun, hits, time: 0.0 }
+        Harness { device, queue, scene, graph, fluids, density: density_handle, target, depth, output, rows, lights, obstacles, obstacles_generation: 1, sun, hits, time: 0.0 }
     }
 
     /// New obstacle rows (as many as the harness was made with), as the join
@@ -788,6 +870,17 @@ impl Harness {
                 content_generation: 1,
             },
         )];
+        if let Some(lights) = &self.lights {
+            handles.push((
+                SCENE_LIGHTS.key(),
+                BufferHandle {
+                    buffer: lights.clone(),
+                    epoch: 1,
+                    row_bytes: std::mem::size_of::<GpuLight>() as u64,
+                    content_generation: 1,
+                },
+            ));
+        }
         if let Some(o) = &self.obstacles {
             handles.push((
                 NEURAL_FLUIDS_OBSTACLE_ROWS.key(),
@@ -815,6 +908,16 @@ impl Harness {
 
     fn density(&self) -> MutexGuard<'_, NeuralFluidsDensityPass> {
         self.density.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Frames of no time until the rows' shapes are loaded and marched.
+    fn load_shapes(&mut self) {
+        let started = std::time::Instant::now();
+        while self.pass().is_quiet() {
+            assert!(started.elapsed().as_secs() < 300, "the shape never came");
+            self.frame(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Frames of no time until the solver for row 0 is live and its band
@@ -1443,12 +1546,7 @@ fn puff(albedo: f32, light: [f32; 3]) -> Option<Vec<[f32; 4]>> {
         ..volume(Vec3::Y, Vec3::ONE, shape, Default::default())
     };
     let mut h = Harness::lit(device, queue, &[row], &[], Light { air: Some(light), ..Default::default() });
-    let started = std::time::Instant::now();
-    while h.pass().is_quiet() {
-        assert!(started.elapsed().as_secs() < 300, "the shape never came");
-        h.frame(0.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    h.load_shapes();
     // The march's jitter averaged over the frames.
     for _ in 0..12 {
         h.frame(0.0);
@@ -1518,12 +1616,7 @@ fn under_the_sun(rows: &[NeuralFluidsVolumeRow], toward: Vec3) -> Option<Harness
     let (device, queue) = gpu()?;
     let light = Light { sun: Some(toward), ..Default::default() };
     let mut h = Harness::lit(device, queue, rows, &[], light);
-    let started = std::time::Instant::now();
-    while h.pass().is_quiet() {
-        assert!(started.elapsed().as_secs() < 300, "the shape never came");
-        h.frame(0.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    h.load_shapes();
     h.frame(0.0);
     Some(h)
 }
@@ -1590,6 +1683,40 @@ fn the_sun_fades_along_its_way_through_smoke() {
     }
 }
 
+/// What a white sun adds to the image of a box of smoke, the network's
+/// scattering included, is what the atmosphere leaves of it: without one the
+/// sun's own white, with one its colour.
+#[test]
+fn smoke_takes_the_colour_the_air_leaves_of_the_sun() {
+    let toward = Vec3::new(0.0, 0.3, (1.0_f32 - 0.09).sqrt());
+    let mut row = volume(Vec3::Y, Vec3::ONE, even_shape(), Default::default());
+    row.density = 1.0;
+    row.albedo = [0.9, 0.9, 0.9, 1.0];
+    let middle = |light: Light| {
+        let (device, queue) = gpu()?;
+        let mut h = Harness::lit(device, queue, &[row], &[], light);
+        h.load_shapes();
+        h.frame(0.0);
+        let [r, g, b, _] = h.image()[((HEIGHT / 2) * WIDTH + WIDTH / 2) as usize];
+        Some(Vec3::new(r, g, b))
+    };
+    let Some(unlit) = middle(Light::default()) else {
+        return;
+    };
+    let lit = |atmosphere| {
+        let light = Light { white_sun: Some(toward), atmosphere, ..Default::default() };
+        middle(light).expect("a device") - unlit
+    };
+    let (bare, through_air) = (lit(false), lit(true));
+    let left = Vec3::from_array(Atmosphere::leaves(toward.y));
+    println!("the sun adds {bare}, through the air {through_air}; the air leaves {left}");
+    assert!(bare.min_element() > 0.1, "the sun lights the smoke: {bare}");
+    // Half floats, read as the difference of two images.
+    assert!((bare / bare.x - Vec3::ONE).abs().max_element() < 0.01, "a white sun: {bare}");
+    assert!(left.x / left.z > 2.0, "the sun this tests is a warm one: {left}");
+    assert!((through_air / bare / left - Vec3::ONE).abs().max_element() < 0.02, "{through_air} of {bare}, the air leaves {left}");
+}
+
 /// The volumes as rays meet them: as many get through as the march's image
 /// shows of what lies behind, where the shape is thin, dense and broken, and
 /// where two volumes overlap.
@@ -1631,12 +1758,7 @@ fn rays_get_through_smoke_as_the_image_shows() {
         })
         .collect();
     let mut h = Harness::lit(device, queue, &rows, &[], Light { rays, ..Default::default() });
-    let started = std::time::Instant::now();
-    while h.pass().is_quiet() {
-        assert!(started.elapsed().as_secs() < 300, "the shape never came");
-        h.frame(0.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    h.load_shapes();
     for _ in 0..12 {
         h.frame(0.0);
     }

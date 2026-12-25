@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use frame_media
 //!use frame_air_light
+//!use frame_sky
 //!use light_list
 //!use shadow_atlas
 //!use shadow_lookup
@@ -16,7 +17,7 @@
 // Bounded volumes of participating medium (it dims what is behind it, `color * T + S`).
 // The density is a shape in a 3D atlas; the sun's single scattering is
 // analytic (shadow maps, the volume's own transmittance toward the sun and
-// what the frame's other media take from it) and
+// what the atmosphere and the frame's other media take from it) and
 // its multiple scattering comes from the frozen network, which sees the same
 // twelve probes it was trained on: it works in units of the volume's largest
 // side, so a cube reads exactly as in training. Point and spot lights give
@@ -74,6 +75,7 @@ struct Resolved {
 // What the frame's other media take from the sun.
 @group(0) @binding(18) var sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(19) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
+@group(0) @binding(20) var<uniform> sky_frame: SkyFrame;
 
 // ── Resolve: the sun, and each volume's local lights ─────────────────────────
 
@@ -194,6 +196,15 @@ fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha:
     return sum / 4.0;
 }
 
+// What the atmosphere leaves of the sun on its way to `at`, by channel: what
+// surfaces take (`light_air` in the lights' `light_incidence`), so a volume and
+// the ground under it are lit by one sun. 1 for a sun of another space
+// (`light_space`) and without an atmosphere.
+fn sun_air(sun: GpuLight, at: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
+    if light_space(sun) != 0u { return vec3<f32>(1.0); }
+    return sky_transmittance_towards(sky_frame, (at - cameras[0].position_near.xyz) * 0.001, to_sun);
+}
+
 // What the frame's other media let through of the sun (toward it `to_sun`)
 // to the frame point `at`, inside the volume at `uvw`: the clouds at the
 // point itself, the media in the scene where the light enters the volume,
@@ -281,9 +292,11 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
     var p: Probes;
     if has_sun {
         sun = lights[resolved.sun];
-        let arrival = light_arrival(sun, ray.origin + ray.dir * t0);
+        // The air changes over kilometres: once for the ray's whole stretch.
+        let middle = ray.origin + ray.dir * (0.5 * (t0 + t1));
+        let arrival = light_arrival(sun, middle);
         to_sun = arrival.L;
-        sun_radiance = arrival.radiance * intensity;
+        sun_radiance = arrival.radiance * sun_air(sun, middle, to_sun) * intensity;
         sun_cosine = dot(ray.dir, to_sun);
         sun_phase = helio_hg_phase(sun_cosine, aniso);
     }
