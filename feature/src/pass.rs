@@ -7,24 +7,22 @@
 //! 3. `cs_temporal`: blended with last frame's, reprojected at the in-scatter
 //!    weighted mean distance.
 //!
-//! The result is a layer of the frame's media ([`NEURAL_FLUIDS_LAYER`],
-//! [`NEURAL_FLUIDS_LAYER_INFO`]). While no volume row is live the pass is not
+//! The result is a layer of the frame's media (`media::LAYER`). While no volume row is live the pass is not
 //! part of the frame; while no density is there yet it draws and publishes
 //! nothing.
 
 use helio_core::gpu_cache::GpuCache;
-use helio_core::graph::{ResourceBuilder, SceneContent};
-use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
-use helio_frame_api::lighting::sun_transmittance::{self, SunTransmittance};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
+use helio_core::graph::SceneContent;
+use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{air_light, gbuffer, history, media};
-use helio_mesh_api::{OccluderAlpha, RayOccluders};
-use pulsar_scenedb::gpu::BufferKey;
+use helio_light_api::{SCENE_LIGHTS, SHADOW_ATLAS, SHADOW_MATRICES, STATIC_SHADOW_ATLAS};
+use helio_mesh_api::{OccluderAlpha, OccluderScene, RayOccluderPorts, RayOccluders};
 
-use crate::density::{DENSITY_BANDS, DENSITY_FRAME, DENSITY_KEYS, DENSITY_SHAPES};
+use crate::density::{DENSITY_BANDS, DENSITY_FRAME, DENSITY_SHAPES};
 use crate::weights::MlpWeights;
-use crate::{
-    NeuralFluidsSettings, NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO, NEURAL_FLUIDS_VOLUMES,
-};
+use crate::{NeuralFluidsSettings, NEURAL_FLUIDS_VOLUMES, NEURAL_FLUIDS_VOLUME_ROWS};
 
 const WEIGHTS_FILE: &[u8] = include_bytes!("../assets/weights.bin");
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -58,7 +56,73 @@ struct Targets {
     history: [wgpu::TextureView; 2],
 }
 
+/// The shadow maps the march reads when its lights are not cut by rays.
+#[derive(Clone, Copy)]
+struct ShadowPorts {
+    atlas: Opt<Texture>,
+    static_atlas: Opt<Texture>,
+    matrices: Opt<Buffer>,
+    /// Demanded: the sun's maps, made only for who samples them.
+    sun_maps: Port<Value<()>>,
+}
+
+/// The pass's ports. [`Ports::declare`] is the node's pins: every input any
+/// form of the pass reads.
+pub struct NeuralFluidsPorts {
+    depth: Port<Texture>,
+    lights: Port<Buffer>,
+    volumes: Port<Buffer>,
+    density_frame: Port<Buffer>,
+    density_shapes: Port<Texture>,
+    density_bands: Port<Texture>,
+    /// What the frame's media take from the sun; blank, nothing does.
+    sun_map: Port<Texture>,
+    sun_frame: Port<Buffer>,
+    shadows: Option<ShadowPorts>,
+    rays: Option<RayOccluderPorts>,
+    reprojection: Option<Opt<Buffer>>,
+    air_light: Port<Texture>,
+    layer: Port<Value<media::MediaLayer>>,
+}
+
+impl NeuralFluidsPorts {
+    fn declare_for(io: &mut Io, shadows: bool, rays: bool, reprojection: bool) -> Self {
+        Self {
+            depth: io.read("depth", gbuffer::DEPTH),
+            lights: io.scene(SCENE_LIGHTS),
+            volumes: io.scene(NEURAL_FLUIDS_VOLUME_ROWS),
+            density_frame: io.optional("density_frame", DENSITY_FRAME),
+            density_shapes: io.optional("density_shapes", DENSITY_SHAPES),
+            density_bands: io.optional("density_bands", DENSITY_BANDS),
+            sun_map: io.optional("sun_transmittance_map", sun_transmittance::MAP),
+            sun_frame: io.optional("sun_transmittance_frame", sun_transmittance::FRAME),
+            shadows: shadows.then(|| ShadowPorts {
+                atlas: io.maybe("shadow_atlas", SHADOW_ATLAS),
+                static_atlas: io.maybe("static_shadow_atlas", STATIC_SHADOW_ATLAS),
+                matrices: io.maybe("shadow_matrices", SHADOW_MATRICES),
+                sun_maps: io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS),
+            }),
+            rays: rays.then(|| {
+                let scene = OccluderScene::declare(io);
+                RayOccluderPorts::declare(io, scene)
+            }),
+            reprojection: reprojection
+                .then(|| io.maybe("history_reprojection", history::REPROJECTION)),
+            air_light: io.optional("air_light", air_light::VOLUME),
+            layer: io.entry("media_layer", media::LAYER),
+        }
+    }
+}
+
+impl Ports for NeuralFluidsPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self::declare_for(io, true, true, true)
+    }
+}
+
 pub struct NeuralFluidsPass {
+    decls: Vec<PortDecl>,
+    io: NeuralFluidsPorts,
     settings: NeuralFluidsSettings,
     has_reprojection: bool,
 
@@ -81,14 +145,6 @@ pub struct NeuralFluidsPass {
     fallback_matrices: wgpu::Buffer,
     fallback_reprojection: wgpu::Buffer,
     fallback_shadow: wgpu::TextureView,
-    /// What the frame's media take from the sun, if the graph has it, and what
-    /// stands in for none.
-    sun: Option<SunTransmittance>,
-    no_sun: (wgpu::TextureView, wgpu::Buffer),
-    /// The frame's volume of the light the air holds, if the graph has one,
-    /// and what stands in for none.
-    air_light: Option<&'static str>,
-    no_air_light: wgpu::TextureView,
 
     cache: GpuCache,
     targets: Option<Targets>,
@@ -254,13 +310,6 @@ impl NeuralFluidsPass {
             has_reprojection,
             Some(Box::new(occluders)),
         )
-    }
-
-    /// Lights the volumes by the frame's volume `air_light` too
-    /// (`helio_frame_api::air_light::request`; none: by the lights alone).
-    pub fn with_air_light(mut self, air_light: Option<&'static str>) -> Self {
-        self.air_light = air_light;
-        self
     }
 
     fn build(
@@ -463,7 +512,12 @@ impl NeuralFluidsPass {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             });
+        let mut io = Io::default();
+        let traced = occluders.is_some();
+        let ports = NeuralFluidsPorts::declare_for(&mut io, !traced, traced, has_reprojection);
         Self {
+            decls: io.into_ports(),
+            io: ports,
             settings,
             has_reprojection,
             resolve_pipeline,
@@ -503,10 +557,6 @@ impl NeuralFluidsPass {
                 uniform_usage,
             ),
             fallback_shadow,
-            sun: None,
-            no_sun: sun_transmittance::stand_in(device),
-            air_light: None,
-            no_air_light: air_light::stand_in(device),
             cache: GpuCache::new(),
             targets: None,
             quiet: true,
@@ -515,13 +565,6 @@ impl NeuralFluidsPass {
             last_frame: None,
             frame: 0,
         }
-    }
-
-    /// Dims the sun by what the frame's other media take from it
-    /// (`sun_transmittance::current`; none: nothing does).
-    pub fn with_sun_transmittance(mut self, sun: Option<SunTransmittance>) -> Self {
-        self.sun = sun;
-        self
     }
 
     /// Whether the pass drew nothing (nothing holds fluid).
@@ -577,57 +620,18 @@ impl RenderPass for NeuralFluidsPass {
         "NeuralFluids"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const SCENE_BUFFERS: &[&str] = &[helio_light_api::LIGHT_LIST, NEURAL_FLUIDS_VOLUMES];
-        if self.occluders.is_none() {
-            return SCENE_BUFFERS;
-        }
-        helio_frame_api::static_names(&[SCENE_BUFFERS, &RayOccluders::SCENE_BUFFERS].concat())
-    }
-
-    fn reads(&self) -> &'static [&'static str] {
-        let mut reads = vec![gbuffer::DEPTH];
-        reads.extend(DENSITY_KEYS);
-        reads.extend(self.sun.iter().flat_map(|sun| [sun.map, sun.frame]));
-        if self.occluders.is_none() {
-            reads.extend([
-                helio_light_api::SHADOW_ATLAS,
-                helio_light_api::STATIC_SHADOW_ATLAS,
-                helio_light_api::SHADOW_MATRICES,
-            ]);
-        }
-        reads.extend(self.air_light);
-        helio_frame_api::static_names(&reads)
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &[NEURAL_FLUIDS_LAYER, NEURAL_FLUIDS_LAYER_INFO]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn declare_frame_demands(
         &mut self,
         _ctx: &PrepareContext,
-        demands: &mut helio_core::FrameDemands,
+        demands: &mut helio_core::Demands<'_>,
     ) {
         // Only asked of a member: a volume row is live.
-        if self.occluders.is_none() {
-            demands.demand(helio_light_api::SUN_SHADOW_MAPS);
-        }
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        if self.occluders.is_some() {
-            RayOccluders::declare(builder);
-        }
-        if self.has_reprojection {
-            builder.read(history::REPROJECTION);
-        }
-        if let Some(air_light) = self.air_light {
-            builder.read_optional(air_light);
-        }
-        let sun = self.sun.iter().flat_map(|sun| [sun.map, sun.frame]);
-        for key in DENSITY_KEYS.into_iter().chain(sun) {
-            builder.read_optional(key);
+        if let Some(shadows) = self.io.shadows {
+            demands.demand(shadows.sun_maps);
         }
     }
 
@@ -640,30 +644,19 @@ impl RenderPass for NeuralFluidsPass {
         self.history_valid = false;
     }
 
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        // The pass records its own passes on the graphics stream.
-        None
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+    fn publish(&self, ports: &mut helio_core::graph::PassIo<'_>) {
         let Some(targets) = self.targets.as_ref().filter(|_| !self.quiet) else {
             return;
         };
-        for (name, layer) in [
-            (NEURAL_FLUIDS_LAYER, &targets.history[self.write_idx]),
-            (NEURAL_FLUIDS_LAYER_INFO, &targets.info),
-        ] {
-            // SAFETY: the pass owns its targets and outlives the frame's
-            // registry, as every pass-owned publication.
-            let view =
-                unsafe { std::mem::transmute::<&wgpu::TextureView, &'a wgpu::TextureView>(layer) };
-            frame.write_texture_view(ResourceKey::new(name), view, "NeuralFluids");
-        }
+        ports.publish(
+            self.io.layer,
+            media::MediaLayer {
+                colour: targets.history[self.write_idx].clone(),
+                info: targets.info.clone(),
+                metres: 1.0,
+                in_scene_colour: false,
+            },
+        );
     }
 
     fn on_resize(&mut self, _device: &wgpu::Device, _size: helio_core::RenderSize) {
@@ -671,19 +664,17 @@ impl RenderPass for NeuralFluidsPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let registry = ctx.registry;
-        let density = (
-            registry.buffer_binding(DENSITY_FRAME),
-            registry.texture_binding(DENSITY_SHAPES),
-            registry.texture_binding(DENSITY_BANDS),
-        );
-        let (Some(density_frame), Some(atlas), Some(sim_density)) = density else {
+        if !ctx.written(self.io.density_frame) {
             self.quiet = true;
             return Ok(());
-        };
+        }
+        let density_frame = ctx.buffer(self.io.density_frame).clone();
+        let atlas = ctx.view(self.io.density_shapes).clone();
+        let sim_density = ctx.view(self.io.density_bands).clone();
         self.quiet = false;
         let device = ctx.device;
-        let size = ctx.depth.texture().size();
+        let depth = ctx.view(self.io.depth);
+        let size = depth.texture().size();
         self.ensure_targets(device, [size.width, size.height]);
 
         let targets = self.targets.as_ref().expect("made above");
@@ -719,43 +710,31 @@ impl RenderPass for NeuralFluidsPass {
                 low_size: low,
             }),
         );
-        let shadow_atlas = registry
-            .get(ResourceKey::new(helio_light_api::SHADOW_ATLAS))
-            .unwrap_or(&self.fallback_shadow);
-        let static_atlas = registry
-            .get(ResourceKey::new(helio_light_api::STATIC_SHADOW_ATLAS))
-            .unwrap_or(&self.fallback_shadow);
-        let matrices = registry
-            .get::<helio_light_api::ShadowMatricesFrameData<'_>>(helio_light_api::shadow_matrices())
-            .map(|s| s.shadow_matrices)
-            .unwrap_or(&self.fallback_matrices);
-        let reprojection = registry
-            .buffer_binding(history::REPROJECTION)
-            .unwrap_or(&self.fallback_reprojection);
-        let air = self
-            .air_light
-            .and_then(|volume| registry.texture_binding(volume))
-            .unwrap_or(&self.no_air_light);
+        let shadows = self.io.shadows;
+        let shadow_atlas = shadows
+            .and_then(|s| ctx.try_view(s.atlas))
+            .unwrap_or_else(|| self.fallback_shadow.clone());
+        let static_atlas = shadows
+            .and_then(|s| ctx.try_view(s.static_atlas))
+            .unwrap_or_else(|| self.fallback_shadow.clone());
+        let matrices = shadows
+            .and_then(|s| ctx.try_buffer(s.matrices))
+            .unwrap_or_else(|| self.fallback_matrices.clone());
+        let reprojection = self
+            .io
+            .reprojection
+            .and_then(|port| ctx.try_buffer(port))
+            .unwrap_or_else(|| self.fallback_reprojection.clone());
+        let air = ctx.view(self.io.air_light).clone();
         let lights = ctx
-            .scene_buffers
-            .get(BufferKey::of(helio_light_api::LIGHT_LIST))
-            .map(|h| h.buffer.clone())
+            .rows(self.io.lights)
+            .map(|h| h.buffer)
             .unwrap_or_else(|| self.fallback_lights.clone());
-        let Some(rows) = ctx
-            .scene_buffers
-            .get(BufferKey::of(NEURAL_FLUIDS_VOLUMES))
-            .map(|h| h.buffer.clone())
-        else {
+        let Some(rows) = ctx.rows(self.io.volumes).map(|h| h.buffer) else {
             return Ok(());
         };
-        let (sun_map, sun_frame) = self
-            .sun
-            .and_then(|sun| {
-                registry
-                    .texture_binding(sun.map)
-                    .zip(registry.buffer_binding(sun.frame))
-            })
-            .unwrap_or((&self.no_sun.0, &self.no_sun.1));
+        let sun_map = ctx.view(self.io.sun_map).clone();
+        let sun_frame = ctx.buffer(self.io.sun_frame).clone();
         self.cache.end_frame();
         let group = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
             self.cache.bind_group(
@@ -772,24 +751,24 @@ impl RenderPass for NeuralFluidsPass {
             bind(1, self.globals.as_entire_binding()),
             bind(2, self.weights.as_entire_binding()),
             bind(3, lights.as_entire_binding()),
-            bind(8, view(ctx.depth)),
+            bind(8, view(depth)),
             bind(9, rows.as_entire_binding()),
             bind(10, self.resolved.as_entire_binding()),
-            bind(11, view(atlas)),
+            bind(11, view(&atlas)),
             bind(12, wgpu::BindingResource::Sampler(&self.linear_sampler)),
             bind(13, view(&targets.scatter)),
             bind(14, view(&targets.info)),
-            bind(15, view(sim_density)),
-            bind(16, view(air)),
+            bind(15, view(&sim_density)),
+            bind(16, view(&air)),
             bind(17, density_frame.as_entire_binding()),
-            bind(18, view(sun_map)),
+            bind(18, view(&sun_map)),
             bind(19, sun_frame.as_entire_binding()),
         ];
         if self.occluders.is_none() {
             march_entries.extend([
                 bind(4, matrices.as_entire_binding()),
-                bind(5, view(shadow_atlas)),
-                bind(6, view(static_atlas)),
+                bind(5, view(&shadow_atlas)),
+                bind(6, view(&static_atlas)),
                 bind(7, wgpu::BindingResource::Sampler(&self.shadow_sampler)),
             ]);
         }

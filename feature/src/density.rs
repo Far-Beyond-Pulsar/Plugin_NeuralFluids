@@ -12,25 +12,132 @@
 use std::sync::{Arc, Mutex};
 
 use helio_core::gpu_cache::GpuCache;
-use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::{
+    Access, Buffer, Contract, Extent, Io, Layout, Port, PortDecl, Ports, Texture, TextureType,
+    Value,
+};
+use helio_core::graph::PassIo;
+use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
 use helio_frame_api::lighting::sun_transmittance;
-use pulsar_scenedb::gpu::{BufferHandle, BufferKey};
+use pulsar_scenedb::gpu::BufferHandle;
 
 use crate::pass::{bind, buffer_ty, entry, texture_ty, view};
 use crate::shapes::ShapeCache;
-use crate::sim::Simulations;
+use crate::sim::{Simulations, BAND_FORMAT};
 use crate::{
     NeuralFluidsSettings, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, MAX_SHAPES, MAX_VOLUMES,
-    NEURAL_FLUIDS_OBSTACLES, NEURAL_FLUIDS_VOLUMES, SHAPE_SIDE, SIMULATED_SHAPE_KEY,
+    NEURAL_FLUIDS_OBSTACLE_ROWS, NEURAL_FLUIDS_VOLUME_ROWS, SHAPE_SIDE, SIMULATED_SHAPE_KEY,
 };
 
-/// Graph keys of the density: `DensityFrame` (a uniform buffer), the shapes'
-/// atlas and the simulated volumes' bands (3D textures). Published while a
-/// live volume has a density.
-pub const DENSITY_FRAME: &str = "neural_fluids_density_frame";
-pub const DENSITY_SHAPES: &str = "neural_fluids_density_shapes";
-pub const DENSITY_BANDS: &str = "neural_fluids_density_bands";
-pub const DENSITY_KEYS: [&str; 3] = [DENSITY_FRAME, DENSITY_SHAPES, DENSITY_BANDS];
+const fn volume_texture(
+    name: &'static str,
+    format: wgpu::TextureFormat,
+) -> Contract<Texture> {
+    let mut ty = TextureType::internal(format).extent(Extent::Owned(name));
+    ty.dim = wgpu::TextureViewDimension::D3;
+    Contract::texture(name, ty)
+}
+
+/// The density: `DensityFrame` (a uniform buffer), the shapes' atlas and the
+/// simulated volumes' bands. Published while a live volume has a density.
+pub const DENSITY_FRAME: Contract<Buffer> = Contract::buffer(
+    "neural_fluids_density_frame",
+    Layout {
+        id: "helio.neural_fluids.density_frame",
+        stride: std::mem::size_of::<DensityFrame>() as u64,
+    },
+);
+pub const DENSITY_SHAPES: Contract<Texture> = volume_texture(
+    "neural_fluids_density_shapes",
+    wgpu::TextureFormat::R8Unorm,
+);
+pub const DENSITY_BANDS: Contract<Texture> =
+    volume_texture("neural_fluids_density_bands", BAND_FORMAT);
+
+/// What tests and debug views read of the volumes' solvers.
+pub struct FluidsProbe {
+    /// Whether the first volume's solver runs.
+    pub live: bool,
+    /// Whether the solvers' kernels are still compiling.
+    pub compiling: bool,
+    /// [`NeuralFluidsDensityPass::sim_density`].
+    pub density: Option<wgpu::Texture>,
+}
+
+/// The [`FluidsProbe`] the pass publishes each frame.
+pub const NEURAL_FLUIDS_PROBE: Contract<Value<FluidsProbe>> = Contract::<Value<FluidsProbe>>::value(
+    "neural_fluids_probe",
+    "helio.neural_fluids.probe",
+);
+
+/// The pass's ports.
+pub struct NeuralFluidsDensityPorts {
+    volumes: Port<Buffer>,
+    colliders: Port<Buffer>,
+    frame: Port<Buffer>,
+    shapes: Port<Texture>,
+    bands: Port<Texture>,
+    probe: Port<Value<FluidsProbe>>,
+    /// The low part of the sun transmittance, where it casts.
+    sun: Option<(Port<Texture>, Port<Buffer>)>,
+}
+
+impl NeuralFluidsDensityPorts {
+    fn declare_for(io: &mut Io, casting: bool) -> Self {
+        Self {
+            volumes: io.scene(NEURAL_FLUIDS_VOLUME_ROWS),
+            colliders: io.scene(NEURAL_FLUIDS_OBSTACLE_ROWS),
+            frame: io.publish("density_frame", DENSITY_FRAME),
+            shapes: io.publish("density_shapes", DENSITY_SHAPES),
+            bands: io.publish("density_bands", DENSITY_BANDS),
+            probe: io.publish("probe", NEURAL_FLUIDS_PROBE),
+            sun: casting.then(|| {
+                (
+                    io.modify(
+                        "sun_transmittance_map",
+                        sun_transmittance::MAP,
+                        Access::ColorAttachment,
+                    ),
+                    io.read("sun_transmittance_frame", sun_transmittance::FRAME),
+                )
+            }),
+        }
+    }
+}
+
+impl Ports for NeuralFluidsDensityPorts {
+    /// The node's pins: the pass as the feature builds it.
+    fn declare(io: &mut Io) -> Self {
+        Self::declare_for(io, true)
+    }
+}
+
+fn declared(casting: bool) -> (Vec<PortDecl>, NeuralFluidsDensityPorts) {
+    let mut io = Io::default();
+    let ports = NeuralFluidsDensityPorts::declare_for(&mut io, casting);
+    (io.into_ports(), ports)
+}
+
+/// A 1x1x1 texture of zeros: no medium.
+fn no_medium(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("Neural Fluids No Density"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default())
+}
 
 /// `DensityFrame` in `neural_fluids_density.wgsl`.
 #[repr(C)]
@@ -276,8 +383,11 @@ pub struct NeuralFluidsDensityPass {
     simulating: bool,
     frame: wgpu::Buffer,
     written: Option<DensityFrame>,
-    /// Stands in for the shapes, or the bands, while there are none.
-    nothing: wgpu::TextureView,
+    /// Stand in for the shapes, and the bands, while there are none.
+    no_shapes: wgpu::TextureView,
+    no_bands: wgpu::TextureView,
+    decls: Vec<PortDecl>,
+    io: NeuralFluidsDensityPorts,
     shadow: Option<Shadow>,
     cache: GpuCache,
     /// No live volume has a density this frame.
@@ -286,24 +396,7 @@ pub struct NeuralFluidsDensityPass {
 
 impl NeuralFluidsDensityPass {
     pub fn new(device: &wgpu::Device, settings: NeuralFluidsSettings) -> Self {
-        // One cell of no medium.
-        let nothing = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Neural Fluids No Density"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&Default::default());
+        let (decls, io) = declared(false);
         Self {
             settings,
             volumes: RowReadback::new("Neural Fluids Volume Readback"),
@@ -320,7 +413,10 @@ impl NeuralFluidsDensityPass {
                 mapped_at_creation: false,
             }),
             written: None,
-            nothing,
+            no_shapes: no_medium(device, wgpu::TextureFormat::R8Unorm),
+            no_bands: no_medium(device, BAND_FORMAT),
+            decls,
+            io,
             shadow: None,
             cache: GpuCache::new(),
             quiet: true,
@@ -330,6 +426,7 @@ impl NeuralFluidsDensityPass {
     /// Casts the volumes' shadow into the graph's sun transmittance.
     pub fn casting(mut self, device: &wgpu::Device, maps: sun_transmittance::Maps) -> Self {
         self.shadow = Some(Shadow::new(device, maps));
+        (self.decls, self.io) = declared(true);
         self
     }
 
@@ -354,8 +451,8 @@ impl NeuralFluidsDensityPass {
         let Some(shadow) = &self.shadow else { return };
         let count = (rows.size() / RowReadback::<NeuralFluidsVolumeRow>::ROW_BYTES)
             .min(u64::from(MAX_VOLUMES)) as u32;
-        let shapes = self.shapes.atlas().map_or(&self.nothing, |(view, _)| view);
-        let bands = self.bands().map_or(&self.nothing, |(view, _, _)| view);
+        let shapes = self.shapes.atlas().map_or(&self.no_shapes, |(view, _)| view);
+        let bands = self.bands().map_or(&self.no_bands, |(view, _, _)| view);
         let group = self.cache.bind_group(
             ctx.device,
             &wgpu::BindGroupDescriptor {
@@ -388,16 +485,13 @@ impl RenderPass for NeuralFluidsDensityPass {
         "NeuralFluidsDensity"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        &[NEURAL_FLUIDS_VOLUMES, NEURAL_FLUIDS_OBSTACLES]
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &DENSITY_KEYS
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let rows = ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_VOLUMES));
+        let handle = ctx.rows(self.io.volumes);
+        let rows = handle.as_ref();
         self.liveness.update(ctx.device, ctx.queue, rows);
         let live = rows.is_some_and(|handle| self.liveness.maybe_live(handle));
         self.volumes.update(ctx.device, rows.filter(|_| live));
@@ -438,36 +532,20 @@ impl RenderPass for NeuralFluidsDensityPass {
         Ok(())
     }
 
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        // The pass records its own passes on the graphics stream.
-        None
-    }
-
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         // The row read rides the frame's stream, quiet or not.
         {
             let mut cmds = ctx.graphics_cmds();
             self.volumes.record(&mut cmds);
         }
-        let rows = ctx
-            .scene_buffers
-            .get(BufferKey::of(NEURAL_FLUIDS_VOLUMES))
-            .cloned();
+        let rows = ctx.rows(self.io.volumes);
         let Some(rows) = rows.filter(|_| !self.quiet) else {
             self.quiet = true;
             return Ok(());
         };
         if self.simulating {
             // The placed colliders the solvers gather (absent without a producer).
-            let colliders = ctx
-                .scene_buffers
-                .get(BufferKey::of(NEURAL_FLUIDS_OBSTACLES))
-                .cloned();
+            let colliders = ctx.rows(self.io.colliders);
             let mut cmds = ctx.graphics_cmds();
             self.sims
                 .execute(ctx.device, ctx.queue, &mut cmds, &rows, colliders.as_ref());
@@ -494,14 +572,22 @@ impl RenderPass for NeuralFluidsDensityPass {
         Ok(())
     }
 
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish(
+            self.io.probe,
+            FluidsProbe {
+                live: self.sims.is_live(0),
+                compiling: self.sims.compiling(),
+                density: self.sims.texture().cloned(),
+            },
+        );
         if self.quiet {
             return;
         }
-        let shapes = self.shapes.atlas().map_or(&self.nothing, |(view, _)| view);
-        let bands = self.bands().map_or(&self.nothing, |(view, _, _)| view);
-        frame.write_buffer_binding(DENSITY_FRAME, &self.frame, "NeuralFluidsDensity");
-        frame.write_texture_binding(DENSITY_SHAPES, shapes, "NeuralFluidsDensity");
-        frame.write_texture_binding(DENSITY_BANDS, bands, "NeuralFluidsDensity");
+        let shapes = self.shapes.atlas().map_or(&self.no_shapes, |(view, _)| view);
+        let bands = self.bands().map_or(&self.no_bands, |(view, _, _)| view);
+        ports.publish_buffer(self.io.frame, &self.frame);
+        ports.publish_view(self.io.shapes, shapes);
+        ports.publish_view(self.io.bands, bands);
     }
 }

@@ -12,8 +12,8 @@ use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::{
-    NeuralFluidsDensityPass, NeuralFluidsPass, NeuralFluidsSettings, NEURAL_FLUIDS_LAYER,
-    NEURAL_FLUIDS_LAYER_INFO, NEURAL_FLUIDS_VOLUMES,
+    NeuralFluidsDensityPass, NeuralFluidsDensityPorts, NeuralFluidsPass, NeuralFluidsPorts,
+    NeuralFluidsSettings, NEURAL_FLUIDS_VOLUMES,
 };
 
 pub struct NeuralFluidsFeature;
@@ -56,12 +56,13 @@ impl Feature for NeuralFluidsFeature {
                         return Ok(());
                     }
                     let device = build.env.device;
-                    let (maps, _) = sun_transmittance::request(build.env);
+                    let maps = sun_transmittance::request(build);
                     let pass = NeuralFluidsDensityPass::new(device, settings).casting(device, maps);
                     build.graph.add_pass(Box::new(pass));
                     Ok(())
                 },
             )
+            .with_ports::<NeuralFluidsDensityPorts>()
             .once_per_frame()
             .in_slot(Slot::Prepare, LOW_MEDIA_ORDER + 10),
         );
@@ -77,8 +78,9 @@ impl Feature for NeuralFluidsFeature {
                         return Ok(());
                     }
                     let has_reprojection = history::request(build, Need::Reprojection)?;
-                    let air_light = air_light::request(build, &[NEURAL_FLUIDS_VOLUMES])?;
-                    let sun = sun_transmittance::current(build.env);
+                    // Makes the frame's volume of the light the air holds, when
+                    // something can light it; the pass reads its blank else.
+                    air_light::request(build, &[NEURAL_FLUIDS_VOLUMES])?;
                     let traced = helio_light_api::shadows_traced(build.env);
                     let (device, queue) = (build.env.device, build.env.queue);
                     let pass = if traced {
@@ -86,21 +88,17 @@ impl Feature for NeuralFluidsFeature {
                     } else {
                         NeuralFluidsPass::new(device, settings, has_reprojection)
                     };
-                    build.graph.add_pass(Box::new(
-                        pass.with_air_light(air_light).with_sun_transmittance(sun),
-                    ));
-                    media::publish_layer(
+                    build.graph.add_pass(Box::new(pass));
+                    media::join_layer(
                         build.env,
-                        media::MediaLayer {
-                            colour: NEURAL_FLUIDS_LAYER,
-                            info: NEURAL_FLUIDS_LAYER_INFO,
-                            metres: 1.0,
-                            in_scene_colour: false,
+                        media::LayerRows {
                             rows: &[NEURAL_FLUIDS_VOLUMES],
+                            in_scene_colour: false,
                         },
                     )
                 },
             )
+            .with_ports::<NeuralFluidsPorts>()
             .in_slot(Slot::Media, NEURAL_FLUIDS_ORDER),
         );
     }

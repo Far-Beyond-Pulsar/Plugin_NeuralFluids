@@ -7,16 +7,16 @@
 use std::sync::Arc;
 
 use helio_core::gpu_cache::GpuCache;
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Texture};
 use helio_core::shader::DeferredCompute;
-use helio_core::{PassContext, RenderPass, Result as HelioResult};
-use helio_frame_api::rays::stream::{self, RayClass, Stream, Tracer, TracerId};
-use pulsar_scenedb::gpu::BufferKey;
+use helio_core::{PassContext, PortReads, RenderPass, Result as HelioResult};
+use helio_frame_api::rays::stream::{self, RayClass, Stream, StreamPorts, Tracer, TracerId};
 use wgpu::util::DeviceExt;
 
 use crate::pass::{bind, view};
 use crate::{
-    NeuralFluidsSettings, DENSITY_BANDS, DENSITY_FRAME, DENSITY_KEYS, DENSITY_SHAPES,
-    NEURAL_FLUIDS_VOLUMES,
+    NeuralFluidsSettings, DENSITY_BANDS, DENSITY_FRAME, DENSITY_SHAPES,
+    NEURAL_FLUIDS_VOLUME_ROWS,
 };
 
 /// The snippets of the tracer's shader.
@@ -51,15 +51,24 @@ pub fn tracer() -> Tracer {
     }
 }
 
+/// What the tracer reads; the density is published while a live volume has
+/// one.
+struct RaysPorts {
+    stream: StreamPorts,
+    volumes: Port<Buffer>,
+    frame: Opt<Buffer>,
+    shapes: Opt<Texture>,
+    bands: Opt<Texture>,
+}
+
 /// One stream's rays through the volumes.
 pub struct NeuralFluidsRaysPass {
-    stream: Stream,
+    decls: Vec<PortDecl>,
+    io: RaysPorts,
     trace: DeferredCompute,
     tracer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     cache: GpuCache,
-    reads: &'static [&'static str],
-    writes: &'static [&'static str],
 }
 
 impl NeuralFluidsRaysPass {
@@ -70,11 +79,16 @@ impl NeuralFluidsRaysPass {
             helio_core::include_wgsl!("../shaders/neural_fluids_rays.wgsl"),
             &RAYS_SNIPPETS,
         );
-        let mut writes = vec![stream.hits];
-        writes.extend(stream.surfaces);
-        let mut reads = vec![stream.header, stream.rays];
-        reads.extend(&writes);
+        let mut io = Io::default();
         Self {
+            io: RaysPorts {
+                stream: stream.declare_tracer(&mut io),
+                volumes: io.scene(NEURAL_FLUIDS_VOLUME_ROWS),
+                frame: io.maybe("density_frame", DENSITY_FRAME),
+                shapes: io.maybe("density_shapes", DENSITY_SHAPES),
+                bands: io.maybe("density_bands", DENSITY_BANDS),
+            },
+            decls: io.into_ports(),
             trace: helio_core::shader::create_compute_pipeline_deferred(
                 device,
                 wgpu::ComputePipelineDescriptor {
@@ -101,9 +115,6 @@ impl NeuralFluidsRaysPass {
                 ..Default::default()
             }),
             cache: GpuCache::new(),
-            reads: helio_frame_api::static_names(&reads),
-            writes: helio_frame_api::static_names(&writes),
-            stream: *stream,
         }
     }
 }
@@ -113,58 +124,37 @@ impl RenderPass for NeuralFluidsRaysPass {
         "NeuralFluidsRays"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        &[NEURAL_FLUIDS_VOLUMES]
-    }
-
-    fn reads(&self) -> &'static [&'static str] {
-        self.reads
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        self.writes
-    }
-
-    fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
-        // Published while a live volume has a density.
-        for key in DENSITY_KEYS {
-            builder.read_optional(key);
-        }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         self.cache.end_frame();
-        let registry = ctx.registry;
+        let io = &self.io;
         let (Some(rows), Some(frame), Some(shapes), Some(bands)) = (
-            ctx.scene_buffers.get(BufferKey::of(NEURAL_FLUIDS_VOLUMES)),
-            registry.buffer_binding(DENSITY_FRAME),
-            registry.texture_binding(DENSITY_SHAPES),
-            registry.texture_binding(DENSITY_BANDS),
+            ctx.rows(io.volumes),
+            ctx.try_buffer(io.frame),
+            ctx.try_view(io.shapes),
+            ctx.try_view(io.bands),
         ) else {
             return Ok(());
         };
-        let (Some(header), Some(rays), Some(hits)) = (
-            registry.buffer_binding(self.stream.header),
-            registry.buffer_binding(self.stream.rays),
-            registry.buffer_binding(self.stream.hits),
-        ) else {
-            return Ok(());
-        };
+        let [header, rays, hits] =
+            [io.stream.header, io.stream.rays, io.stream.hits].map(|port| ctx.buffer(port));
+        // An occlusion stream has none.
+        let surfaces = io.stream.surfaces.map(|port| ctx.buffer(port));
         let mut entries = vec![
             bind(0, header.as_entire_binding()),
             bind(1, rays.as_entire_binding()),
             bind(2, hits.as_entire_binding()),
             bind(4, rows.buffer.as_entire_binding()),
             bind(5, frame.as_entire_binding()),
-            bind(6, view(shapes)),
-            bind(7, view(bands)),
+            bind(6, view(&shapes)),
+            bind(7, view(&bands)),
             bind(8, wgpu::BindingResource::Sampler(&self.sampler)),
             bind(9, self.tracer.as_entire_binding()),
         ];
-        if let Some(surfaces) = self.stream.surfaces {
-            let Some(surfaces) = registry.buffer_binding(surfaces) else {
-                return Ok(());
-            };
+        if let Some(surfaces) = &surfaces {
             entries.push(bind(3, surfaces.as_entire_binding()));
         }
         let group = self.cache.bind_group(
@@ -175,7 +165,6 @@ impl RenderPass for NeuralFluidsRaysPass {
                 entries: &entries,
             },
         );
-        let header = header.clone();
         let mut cmds = ctx.graphics_cmds();
         let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("NeuralFluidsRays"),
