@@ -751,7 +751,7 @@ impl RenderPass for NeuralFluidsPass {
             bind(1, self.globals.as_entire_binding()),
             bind(2, self.weights.as_entire_binding()),
             bind(3, lights.as_entire_binding()),
-            bind(8, view(depth)),
+            bind(8, view(&depth)),
             bind(9, rows.as_entire_binding()),
             bind(10, self.resolved.as_entire_binding()),
             bind(11, view(&atlas)),
@@ -773,7 +773,11 @@ impl RenderPass for NeuralFluidsPass {
             ]);
         }
         let march_group = group(&self.march_layout, &march_entries);
-        let occluders = self.occluders.as_ref().map(|rays| rays.bind_group(ctx));
+        let occluders = self
+            .occluders
+            .as_ref()
+            .zip(self.io.rays.as_ref())
+            .map(|(rays, ports)| rays.bind_group(ctx, ports));
         let temporal_group = group(
             &self.temporal_layout,
             &[
