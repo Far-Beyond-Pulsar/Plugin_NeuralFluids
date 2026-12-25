@@ -21,7 +21,13 @@ pub enum LiquidQuality {
     Max,
 }
 impl LiquidQuality {
-    pub const ALL: [LiquidQuality; 5] = [LiquidQuality::Fastest, LiquidQuality::Fast, LiquidQuality::Balanced, LiquidQuality::Faithful, LiquidQuality::Max];
+    pub const ALL: [LiquidQuality; 5] = [
+        LiquidQuality::Fastest,
+        LiquidQuality::Fast,
+        LiquidQuality::Balanced,
+        LiquidQuality::Faithful,
+        LiquidQuality::Max,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             LiquidQuality::Fastest => "fastest",
@@ -55,7 +61,11 @@ pub struct LiquidPreset {
 
 impl LiquidPreset {
     pub fn of(level: LiquidQuality) -> LiquidPreset {
-        let mg = |v| ProjectionKind::Multigrid { vcycles: v, pre: 2, post: 2 };
+        let mg = |v| ProjectionKind::Multigrid {
+            vcycles: v,
+            pre: 2,
+            post: 2,
+        };
         let (ppc, flip, sub, proj, visc) = match level {
             LiquidQuality::Fastest => (4, 0.90, Substeps::Fixed(1), mg(1), 8),
             LiquidQuality::Fast => (4, 0.95, Substeps::Fixed(1), mg(2), 12),
@@ -63,7 +73,14 @@ impl LiquidPreset {
             LiquidQuality::Faithful => (8, 0.97, Substeps::Fixed(2), mg(2), 20),
             LiquidQuality::Max => (16, 0.98, Substeps::Adaptive { cfl: 1.0, max: 4 }, mg(3), 40),
         };
-        LiquidPreset { level, particles_per_cell: ppc, flip_ratio: flip, substeps: sub, projection: proj, viscosity_iters: visc }
+        LiquidPreset {
+            level,
+            particles_per_cell: ppc,
+            flip_ratio: flip,
+            substeps: sub,
+            projection: proj,
+            viscosity_iters: visc,
+        }
     }
 }
 
@@ -111,7 +128,14 @@ impl ParticleBlend {
         Self::with_pipes(gpu, &Pipes::new(gpu), slots)
     }
     pub fn with_pipes(gpu: &Arc<Gpu>, pipes: &Arc<Pipes>, slots: u32) -> Self {
-        ParticleBlend { gpu: gpu.clone(), ctx: Ctx::new(gpu, pipes), prev: gpu.storage("pblend prev", slots as u64 * 16), out: gpu.storage("pblend out", slots as u64 * 16), slots, max_jump: 0.5 }
+        ParticleBlend {
+            gpu: gpu.clone(),
+            ctx: Ctx::new(gpu, pipes),
+            prev: gpu.storage("pblend prev", slots as u64 * 16),
+            out: gpu.storage("pblend out", slots as u64 * 16),
+            slots,
+            max_jump: 0.5,
+        }
     }
     /// Copy the current positions as the "previous" state (call before `LiquidSystem::step`).
     pub fn capture<E: Encoder + ?Sized>(&self, enc: &mut E, pos: &Buffer) {
@@ -123,12 +147,30 @@ impl ParticleBlend {
         self.gpu.queue.submit([enc.finish()]);
     }
     /// Positions at `alpha` (0 = previous state, 1 = current) into the returned buffer (vec4: xyz, species).
-    pub fn blend<E: Encoder + ?Sized>(&mut self, enc: &mut E, pos: &Buffer, vel: &Buffer, alpha: f32, sim_dt: f32, mode: BlendMode) -> &Buffer {
+    pub fn blend<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        pos: &Buffer,
+        vel: &Buffer,
+        alpha: f32,
+        sim_dt: f32,
+        mode: BlendMode,
+    ) -> &Buffer {
         self.ctx.reset();
         {
             let mut rec = Rec::new(&mut self.ctx, enc);
-            let p = Params { d: [self.slots, 0, 0, 0], a: [(mode == BlendMode::Extrapolate) as u32, 0, 0, 0], f: [alpha, sim_dt, self.max_jump, 0.0], ..Default::default() };
-            rec.dispatch("pblend", &[&self.prev, pos, vel, &self.out], p, [self.slots.div_ceil(256), 1, 1]);
+            let p = Params {
+                d: [self.slots, 0, 0, 0],
+                a: [(mode == BlendMode::Extrapolate) as u32, 0, 0, 0],
+                f: [alpha, sim_dt, self.max_jump, 0.0],
+                ..Default::default()
+            };
+            rec.dispatch(
+                "pblend",
+                &[&self.prev, pos, vel, &self.out],
+                p,
+                [self.slots.div_ceil(256), 1, 1],
+            );
         }
         self.ctx.flush();
         &self.out

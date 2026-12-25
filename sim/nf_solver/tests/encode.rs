@@ -13,8 +13,20 @@ fn plume_cfg(dims: [u32; 3], dx: f32) -> FluidConfig {
     c.substeps = Some(2);
     c.vorticity = 0.3;
     let w = dims[0] as f32 * dx;
-    c.emitters = vec![Emitter { shape: Shape::Sphere { center: [0.5 * w, 0.15 * w, 0.5 * w], radius: 0.1 * w }, species: Some(0), fraction: 1.0, rate: 20.0, velocity: None }];
-    c.colliders = vec![Collider::fixed(Shape::Box { center: [0.5 * w, 0.6 * w, 0.5 * w], half: [0.12 * w, 0.03 * w, 0.12 * w] })];
+    c.emitters = vec![Emitter {
+        shape: Shape::Sphere {
+            center: [0.5 * w, 0.15 * w, 0.5 * w],
+            radius: 0.1 * w,
+        },
+        species: Some(0),
+        fraction: 1.0,
+        rate: 20.0,
+        velocity: None,
+    }];
+    c.colliders = vec![Collider::fixed(Shape::Box {
+        center: [0.5 * w, 0.6 * w, 0.5 * w],
+        half: [0.12 * w, 0.03 * w, 0.12 * w],
+    })];
     c
 }
 
@@ -38,9 +50,16 @@ fn several_steps_in_one_submission_equal_one_submission_each() {
         gpu.queue.submit([enc.finish()]);
     }
     let (ea, eb) = (a.read_extinction(), b.read_extinction());
-    let differ = ea.iter().zip(&eb).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+    let differ = ea
+        .iter()
+        .zip(&eb)
+        .filter(|(x, y)| x.to_bits() != y.to_bits())
+        .count();
     let mass: f32 = ea.iter().sum();
-    println!("extinction sum {mass:.3}; {differ} of {} cells differ", ea.len());
+    println!(
+        "extinction sum {mass:.3}; {differ} of {} cells differ",
+        ea.len()
+    );
     assert!(mass > 1.0, "the emitter put smoke in");
     assert_eq!(differ, 0, "the batched submissions ran different commands");
     // the arena grew to one submission's need (three steps), in whole pages

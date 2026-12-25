@@ -15,24 +15,51 @@ pub struct LiquidSpecies {
 
 impl LiquidSpecies {
     pub fn water() -> Self {
-        LiquidSpecies { name: "water".into(), density: 1000.0, viscosity: 0.0, colour: [0.012, 0.045, 0.07], absorption: [1.1, 0.28, 0.1] }
+        LiquidSpecies {
+            name: "water".into(),
+            density: 1000.0,
+            viscosity: 0.0,
+            colour: [0.012, 0.045, 0.07],
+            absorption: [1.1, 0.28, 0.1],
+        }
     }
     pub fn honey() -> Self {
-        LiquidSpecies { name: "honey".into(), density: 1400.0, viscosity: 0.25, colour: [0.20, 0.10, 0.015], absorption: [2.0, 5.5, 14.0] }
+        LiquidSpecies {
+            name: "honey".into(),
+            density: 1400.0,
+            viscosity: 0.25,
+            colour: [0.20, 0.10, 0.015],
+            absorption: [2.0, 5.5, 14.0],
+        }
     }
     pub fn oil() -> Self {
-        LiquidSpecies { name: "oil".into(), density: 800.0, viscosity: 0.002, colour: [0.10, 0.08, 0.01], absorption: [0.4, 0.9, 4.0] }
+        LiquidSpecies {
+            name: "oil".into(),
+            density: 800.0,
+            viscosity: 0.002,
+            colour: [0.10, 0.08, 0.01],
+            absorption: [0.4, 0.9, 4.0],
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum EmitterShape {
     /// particles appear uniformly inside the sphere
-    Sphere { centre: [f32; 3], radius: f32 },
-    Box { centre: [f32; 3], half: [f32; 3] },
+    Sphere {
+        centre: [f32; 3],
+        radius: f32,
+    },
+    Box {
+        centre: [f32; 3],
+        half: [f32; 3],
+    },
     /// a round nozzle: particles appear on a disc facing along `velocity`, spread along the distance the stream
     /// travels in one sub-step, so the stream is continuous
-    Nozzle { centre: [f32; 3], radius: f32 },
+    Nozzle {
+        centre: [f32; 3],
+        radius: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -51,11 +78,27 @@ pub struct LiquidEmitter {
 impl LiquidEmitter {
     /// A nozzle emitting a stream of `speed` m/s along `dir` whose particle rate matches the volume flux
     /// `pi r^2 speed` at `ppc` particles per cell of size `dx` (so the stream is as dense as a seeded pool).
-    pub fn stream(centre: [f32; 3], dir: [f32; 3], radius: f32, speed: f32, species: usize, dx: f32, ppc: u32) -> Self {
+    pub fn stream(
+        centre: [f32; 3],
+        dir: [f32; 3],
+        radius: f32,
+        speed: f32,
+        species: usize,
+        dx: f32,
+        ppc: u32,
+    ) -> Self {
         let l = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         let v = [dir[0] / l * speed, dir[1] / l * speed, dir[2] / l * speed];
         let rate = std::f32::consts::PI * radius * radius * speed * ppc as f32 / (dx * dx * dx);
-        LiquidEmitter { shape: EmitterShape::Nozzle { centre, radius }, species, rate, velocity: v, jitter: 0.02, start: 0.0, stop: f32::INFINITY }
+        LiquidEmitter {
+            shape: EmitterShape::Nozzle { centre, radius },
+            species,
+            rate,
+            velocity: v,
+            jitter: 0.02,
+            start: 0.0,
+            stop: f32::INFINITY,
+        }
     }
 }
 
@@ -123,7 +166,11 @@ impl LiquidConfig {
             particles_per_cell: 8,
             capacity: (n * 8 / 2).min(8_000_000) as u32,
             substeps: Substeps::Fixed(2),
-            projection: ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 },
+            projection: ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
             coarse_damp: 1.0,
             viscosity_iters: 20,
             density_correction: 0.25,
@@ -141,7 +188,11 @@ impl LiquidConfig {
         self.ref_density.unwrap_or(self.species[0].density)
     }
     pub fn domain(&self) -> [f32; 3] {
-        [self.dims[0] as f32 * self.dx, self.dims[1] as f32 * self.dx, self.dims[2] as f32 * self.dx]
+        [
+            self.dims[0] as f32 * self.dx,
+            self.dims[1] as f32 * self.dx,
+            self.dims[2] as f32 * self.dx,
+        ]
     }
 }
 
@@ -152,13 +203,19 @@ pub fn shape_sdf(s: &Shape, x: [f32; 3]) -> f32 {
     match *s {
         Shape::Sphere { center, radius } => len(sub(x, center)) - radius,
         Shape::Box { center, half } => {
-            let q = [(x[0] - center[0]).abs() - half[0], (x[1] - center[1]).abs() - half[1], (x[2] - center[2]).abs() - half[2]];
+            let q = [
+                (x[0] - center[0]).abs() - half[0],
+                (x[1] - center[1]).abs() - half[1],
+                (x[2] - center[2]).abs() - half[2],
+            ];
             len([q[0].max(0.0), q[1].max(0.0), q[2].max(0.0)]) + q[0].max(q[1]).max(q[2]).min(0.0)
         }
         Shape::Capsule { a, b, radius } => {
             let pa = sub(x, a);
             let ba = sub(b, a);
-            let h = ((pa[0] * ba[0] + pa[1] * ba[1] + pa[2] * ba[2]) / (ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2]).max(1e-12)).clamp(0.0, 1.0);
+            let h = ((pa[0] * ba[0] + pa[1] * ba[1] + pa[2] * ba[2])
+                / (ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2]).max(1e-12))
+            .clamp(0.0, 1.0);
             len([pa[0] - ba[0] * h, pa[1] - ba[1] * h, pa[2] - ba[2] * h]) - radius
         }
     }

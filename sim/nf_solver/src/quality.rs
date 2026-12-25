@@ -33,7 +33,12 @@ pub struct CullSettings {
 }
 impl Default for CullSettings {
     fn default() -> Self {
-        CullSettings { species_eps: 1e-4, speed_eps: 2e-2, dilation_tiles: 1, margin: 0.0 }
+        CullSettings {
+            species_eps: 1e-4,
+            speed_eps: 2e-2,
+            dilation_tiles: 1,
+            margin: 0.0,
+        }
     }
 }
 
@@ -105,7 +110,14 @@ pub struct ProjectionTuning {
 }
 impl Default for ProjectionTuning {
     fn default() -> Self {
-        ProjectionTuning { early_out: None, cycle: CycleKind::V, half_res: None, warm_start: WarmStart::Previous, lag: 1, lag_sweeps: 0 }
+        ProjectionTuning {
+            early_out: None,
+            cycle: CycleKind::V,
+            half_res: None,
+            warm_start: WarmStart::Previous,
+            lag: 1,
+            lag_sweeps: 0,
+        }
     }
 }
 
@@ -150,7 +162,11 @@ pub struct AdvectionQuality {
 }
 impl Default for AdvectionQuality {
     fn default() -> Self {
-        AdvectionQuality { trace: TraceOrder::Rk2, interp: Interp::Linear, mc_strength: 1.0 }
+        AdvectionQuality {
+            trace: TraceOrder::Rk2,
+            interp: Interp::Linear,
+            mc_strength: 1.0,
+        }
     }
 }
 
@@ -175,7 +191,15 @@ pub struct Turbulence {
 }
 impl Default for Turbulence {
     fn default() -> Self {
-        Turbulence { strength: 2.0, wavelength: 0.3, octaves: 2, drift: 0.5, species_mask: true, mask_fraction: 0.2, seed: 1 }
+        Turbulence {
+            strength: 2.0,
+            wavelength: 0.3,
+            octaves: 2,
+            drift: 0.5,
+            species_mask: true,
+            mask_fraction: 0.2,
+            seed: 1,
+        }
     }
 }
 
@@ -196,7 +220,15 @@ pub struct QualitySettings {
 }
 impl Default for QualitySettings {
     fn default() -> Self {
-        QualitySettings { cull: None, f16: F16Reads::default(), projection: ProjectionTuning::default(), sim_rate: None, sim_scale: 1, advection: AdvectionQuality::default(), turbulence: None }
+        QualitySettings {
+            cull: None,
+            f16: F16Reads::default(),
+            projection: ProjectionTuning::default(),
+            sim_rate: None,
+            sim_scale: 1,
+            advection: AdvectionQuality::default(),
+            turbulence: None,
+        }
     }
 }
 
@@ -210,7 +242,13 @@ pub enum QualityLevel {
     Max,
 }
 impl QualityLevel {
-    pub const ALL: [QualityLevel; 5] = [QualityLevel::Fastest, QualityLevel::Fast, QualityLevel::Balanced, QualityLevel::Faithful, QualityLevel::Max];
+    pub const ALL: [QualityLevel; 5] = [
+        QualityLevel::Fastest,
+        QualityLevel::Fast,
+        QualityLevel::Balanced,
+        QualityLevel::Faithful,
+        QualityLevel::Max,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             QualityLevel::Fastest => "fastest",
@@ -238,28 +276,58 @@ impl FluidPreset {
         let projection;
         match level {
             QualityLevel::Faithful => {
-                projection = Multigrid { vcycles: 2, pre: 2, post: 2 };
+                projection = Multigrid {
+                    vcycles: 2,
+                    pre: 2,
+                    post: 2,
+                };
             }
             QualityLevel::Max => {
-                projection = Multigrid { vcycles: 3, pre: 2, post: 2 };
+                projection = Multigrid {
+                    vcycles: 3,
+                    pre: 2,
+                    post: 2,
+                };
                 q.projection.cycle = CycleKind::W { levels: 1 };
                 q.advection.trace = TraceOrder::Rk3;
             }
             QualityLevel::Balanced => {
-                projection = Multigrid { vcycles: 1, pre: 2, post: 2 };
+                projection = Multigrid {
+                    vcycles: 1,
+                    pre: 2,
+                    post: 2,
+                };
             }
             QualityLevel::Fast => {
-                projection = Multigrid { vcycles: 1, pre: 2, post: 2 };
+                projection = Multigrid {
+                    vcycles: 1,
+                    pre: 2,
+                    post: 2,
+                };
                 q.advection.trace = TraceOrder::Euler;
             }
             QualityLevel::Fastest => {
-                projection = Multigrid { vcycles: 1, pre: 2, post: 2 };
-                q.cull = Some(CullSettings { species_eps: 1e-3, ..Default::default() });
-                q.f16 = F16Reads { velocity: true, species: true };
+                projection = Multigrid {
+                    vcycles: 1,
+                    pre: 2,
+                    post: 2,
+                };
+                q.cull = Some(CullSettings {
+                    species_eps: 1e-3,
+                    ..Default::default()
+                });
+                q.f16 = F16Reads {
+                    velocity: true,
+                    species: true,
+                };
                 q.advection.trace = TraceOrder::Euler;
                 q.sim_scale = 1;
             }
         }
-        FluidPreset { level, projection, quality: q }
+        FluidPreset {
+            level,
+            projection,
+            quality: q,
+        }
     }
 }

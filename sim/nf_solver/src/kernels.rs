@@ -52,7 +52,10 @@ pub trait KernelSet: Send + Sync + 'static {
 /// One kernel: binding 0 the parameter block (uniform, dynamic offset), bindings `1..=nbuf` storage buffers
 /// (read-only where the source declares `var<storage, read>`), entry point `main`.
 pub fn make_kernel(device: &Device, name: &str, src: &str, nbuf: usize) -> Kernel {
-    let module = device.create_shader_module(ShaderModuleDescriptor { label: Some(name), source: ShaderSource::Wgsl(src.into()) });
+    let module = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some(name),
+        source: ShaderSource::Wgsl(src.into()),
+    });
     let ro: Vec<u32> = src
         .lines()
         .filter(|l| l.contains("var<storage, read>"))
@@ -64,19 +67,36 @@ pub fn make_kernel(device: &Device, name: &str, src: &str, nbuf: usize) -> Kerne
     let mut entries = vec![BindGroupLayoutEntry {
         binding: 0,
         visibility: ShaderStages::COMPUTE,
-        ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: NonZeroU64::new(64) },
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: true,
+            min_binding_size: NonZeroU64::new(64),
+        },
         count: None,
     }];
     for b in 1..=nbuf as u32 {
         entries.push(BindGroupLayoutEntry {
             binding: b,
             visibility: ShaderStages::COMPUTE,
-            ty: BindingType::Buffer { ty: BufferBindingType::Storage { read_only: ro.contains(&b) }, has_dynamic_offset: false, min_binding_size: None },
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage {
+                    read_only: ro.contains(&b),
+                },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
             count: None,
         });
     }
-    let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some(name), entries: &entries });
-    let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor { label: Some(name), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+    let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some(name),
+        entries: &entries,
+    });
+    let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label: Some(name),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
     let pipe = device.create_compute_pipeline(&ComputePipelineDescriptor {
         label: Some(name),
         layout: Some(&pl),
@@ -120,7 +140,9 @@ pub const COLLIDER_WGSL: &str = sh!("colliders");
 pub const COLLIDER_QUERY_WGSL: &str = sh!("collider_query");
 
 /// The owner of the hashes the kernels use (`helio_pcg`): the frame's shared WGSL prelude.
-const PRELUDE: &str = include_str!("../../../../../../crates/renderer/helio/crates/helio-core/src/shader/prelude.wgsl");
+const PRELUDE: &str = include_str!(
+    "../../../../../../crates/renderer/helio/crates/helio-core/src/shader/prelude.wgsl"
+);
 /// A kernel that writes this line gets [`PRELUDE`] ahead of it.
 const PRELUDE_MARKER: &str = "//!use helio_prelude";
 
@@ -224,14 +246,23 @@ impl Pipes {
         let vel = sh!("velsample");
         // the template uses a bare `T`; avoid clobbering identifiers by substituting a unique token
         let tp = |arr: &str, ty: &str, load: &str| -> String {
-            sh!("samp_tpl").replace("LOAD_EXPR", load).replace("ARR", arr).replace("TYPE_T", ty)
+            sh!("samp_tpl")
+                .replace("LOAD_EXPR", load)
+                .replace("ARR", arr)
+                .replace("TYPE_T", ty)
         };
         let mut v: Vec<KernelSource> = Vec::new();
         macro_rules! add {
             ($name:expr, $body:expr, $nbuf:expr) => {{
                 let name: &'static str = $name;
                 let src = format!("{common}\n{}", $body);
-                v.push(KernelSource { name, base: name, flags: 0, src, nbuf: $nbuf });
+                v.push(KernelSource {
+                    name,
+                    base: name,
+                    flags: 0,
+                    src,
+                    nbuf: $nbuf,
+                });
             }};
         }
         let with_stencil = |s: &str| splice(s, "// STENCIL", stencil);
@@ -261,12 +292,28 @@ impl Pipes {
         add!("upsample_f1", sh!("upsample_f1"), 2);
         add!("pack_f1", sh!("pack_f1"), 2);
         add!("pack_v4", sh!("pack_v4"), 2);
-        add!("tile_mark", &splice(sh!("tile_mark"), "// SCENE_COMMON", scene_query), 8);
-        add!("coll_mask", &format!("{COLLIDER_WGSL}\n{}", sh!("coll_mask")), 2);
-        add!("coll_advance", &format!("{COLLIDER_WGSL}\n{}", sh!("coll_advance")), 1);
+        add!(
+            "tile_mark",
+            &splice(sh!("tile_mark"), "// SCENE_COMMON", scene_query),
+            8
+        );
+        add!(
+            "coll_mask",
+            &format!("{COLLIDER_WGSL}\n{}", sh!("coll_mask")),
+            2
+        );
+        add!(
+            "coll_advance",
+            &format!("{COLLIDER_WGSL}\n{}", sh!("coll_advance")),
+            1
+        );
         add!("tile_compact", sh!("tile_compact"), 5);
         add!("tile_args", sh!("tile_args"), 2);
-        add!("turbulence", &with_prelude(sh!("turbulence").to_string()), 7);
+        add!(
+            "turbulence",
+            &with_prelude(sh!("turbulence").to_string()),
+            7
+        );
         // advection: every combination of culled / f16 velocity / f16 species
         let adv = |s: &str, flags: u32, vec_phi: bool| -> String {
             let hv = flags & V_HVEL != 0;
@@ -283,10 +330,18 @@ impl Pipes {
                     s = s.replace("phi: array<vec4<f32>>;", "phi: array<vec2<u32>>;");
                     ("vec4<f32>(unpack2x16float(ARR[ii].x), unpack2x16float(ARR[ii].y))", "fn phi_at(i: u32) -> vec4<f32> { let q = phi[i]; return vec4<f32>(unpack2x16float(q.x), unpack2x16float(q.y)); }", "vec4<f32>")
                 } else {
-                    ("ARR[ii]", "fn phi_at(i: u32) -> vec4<f32> { return phi[i]; }", "vec4<f32>")
+                    (
+                        "ARR[ii]",
+                        "fn phi_at(i: u32) -> vec4<f32> { return phi[i]; }",
+                        "vec4<f32>",
+                    )
                 }
             } else {
-                ("ARR[ii]", "fn phi_at(i: u32) -> f32 { return phi[i]; }", "f32")
+                (
+                    "ARR[ii]",
+                    "fn phi_at(i: u32) -> f32 { return phi[i]; }",
+                    "f32",
+                )
             };
             let velocity = if hv { vload } else { "ARR[ii]" };
             [
@@ -303,12 +358,32 @@ impl Pipes {
         };
         let mut variants: Vec<(&'static str, u32, String, usize, &str)> = Vec::new();
         for flags in 0..8u32 {
-            let base = if flags & V_CULL != 0 { cull_variant(&adv(sh!("advect_scalar"), flags, true), 6, "cell") } else { adv(sh!("advect_scalar"), flags, true) };
-            variants.push(("advect_scalar", flags, base, if flags & V_CULL != 0 { 7 } else { 6 }, ""));
+            let base = if flags & V_CULL != 0 {
+                cull_variant(&adv(sh!("advect_scalar"), flags, true), 6, "cell")
+            } else {
+                adv(sh!("advect_scalar"), flags, true)
+            };
+            variants.push((
+                "advect_scalar",
+                flags,
+                base,
+                if flags & V_CULL != 0 { 7 } else { 6 },
+                "",
+            ));
         }
         for flags in [0, V_CULL, V_HVEL, V_CULL | V_HVEL] {
-            let base = if flags & V_CULL != 0 { cull_variant(&adv(sh!("advect_vel"), flags, false), 6, "axis") } else { adv(sh!("advect_vel"), flags, false) };
-            variants.push(("advect_vel", flags, base, if flags & V_CULL != 0 { 7 } else { 6 }, ""));
+            let base = if flags & V_CULL != 0 {
+                cull_variant(&adv(sh!("advect_vel"), flags, false), 6, "axis")
+            } else {
+                adv(sh!("advect_vel"), flags, false)
+            };
+            variants.push((
+                "advect_vel",
+                flags,
+                base,
+                if flags & V_CULL != 0 { 7 } else { 6 },
+                "",
+            ));
         }
         let cu = splice(sh!("cell_update"), "// SCENE_COMMON", scene_query);
         variants.push(("cell_update", 0, cu.clone(), 10, ""));
@@ -316,11 +391,33 @@ impl Pipes {
         let fc = splice(sh!("faces"), "// SCENE_COMMON", scene);
         variants.push(("faces", 0, fc.clone(), 11, ""));
         variants.push(("faces", V_CULL, cull_variant(&fc, 11, "faces"), 12, ""));
-        variants.push(("copy_tiles4", V_CULL, cull_variant(sh!("copy_tiles4"), 2, "cell"), 3, ""));
-        variants.push(("copy_tiles_f", V_CULL, cull_variant(sh!("copy_tiles_f"), 2, "axis"), 3, ""));
+        variants.push((
+            "copy_tiles4",
+            V_CULL,
+            cull_variant(sh!("copy_tiles4"), 2, "cell"),
+            3,
+            "",
+        ));
+        variants.push((
+            "copy_tiles_f",
+            V_CULL,
+            cull_variant(sh!("copy_tiles_f"), 2, "axis"),
+            3,
+            "",
+        ));
         for (base, flags, body, nbuf, _) in variants {
-            let name: &'static str = if flags == 0 { base } else { leak(format!("{base}#{flags}")) };
-            v.push(KernelSource { name, base, flags, src: format!("{common}\n{body}"), nbuf });
+            let name: &'static str = if flags == 0 {
+                base
+            } else {
+                leak(format!("{base}#{flags}"))
+            };
+            v.push(KernelSource {
+                name,
+                base,
+                flags,
+                src: format!("{common}\n{body}"),
+                nbuf,
+            });
         }
         add!("sum4", sh!("sum4"), 2);
         add!("scalar4", sh!("scalar4"), 2);
@@ -333,7 +430,10 @@ impl Pipes {
     }
     /// Name of the variant of kernel `base` with the `V_*` `flags` (0 = the plain kernel).
     pub fn variant(&self, base: &'static str, flags: u32) -> &'static str {
-        self.names.get(&(base, flags)).copied().unwrap_or_else(|| panic!("no kernel variant {base} {flags}"))
+        self.names
+            .get(&(base, flags))
+            .copied()
+            .unwrap_or_else(|| panic!("no kernel variant {base} {flags}"))
     }
     pub fn get(&self, n: &str) -> &Kernel {
         self.map.get(n).unwrap_or_else(|| panic!("no kernel {n}"))
@@ -364,7 +464,16 @@ pub struct Ctx<K: KernelSet = Pipes> {
 
 impl<K: KernelSet> Ctx<K> {
     pub fn new(gpu: &Arc<Gpu>, pipes: &Arc<K>) -> Ctx<K> {
-        Ctx { gpu: gpu.clone(), pipes: pipes.clone(), pages: Vec::new(), cpu: Vec::new(), uploaded: Vec::new(), written: 0, cache: HashMap::new(), dispatches: 0 }
+        Ctx {
+            gpu: gpu.clone(),
+            pipes: pipes.clone(),
+            pages: Vec::new(),
+            cpu: Vec::new(),
+            uploaded: Vec::new(),
+            written: 0,
+            cache: HashMap::new(),
+            dispatches: 0,
+        }
     }
     /// Start a new submission's worth of parameters: what was recorded before is no longer needed (its submit
     /// is done recording). Every dispatch recorded until the next `reset` keeps its own slot.
@@ -382,7 +491,11 @@ impl<K: KernelSet> Ctx<K> {
             let page = at / PAGE_BYTES;
             let stop = end.min((page + 1) * PAGE_BYTES);
             if self.uploaded.get(at..stop) != Some(&self.cpu[at..stop]) {
-                self.gpu.queue.write_buffer(&self.pages[page], (at - page * PAGE_BYTES) as u64, &self.cpu[at..stop]);
+                self.gpu.queue.write_buffer(
+                    &self.pages[page],
+                    (at - page * PAGE_BYTES) as u64,
+                    &self.cpu[at..stop],
+                );
                 if self.uploaded.len() < stop {
                     self.uploaded.resize(stop, 0);
                 }
@@ -401,12 +514,13 @@ impl<K: KernelSet> Ctx<K> {
         let off = self.cpu.len();
         let page = off / PAGE_BYTES;
         if page == self.pages.len() {
-            self.pages.push(self.gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("nf params page"),
-                size: PAGE_BYTES as u64,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            self.pages
+                .push(self.gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("nf params page"),
+                    size: PAGE_BYTES as u64,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
         }
         self.cpu.extend_from_slice(bytemuck::bytes_of(p));
         self.cpu.resize(off + SLOT, 0);
@@ -421,21 +535,44 @@ impl<K: KernelSet> Ctx<K> {
             (*b).hash(&mut h);
         }
         let key = h.finish();
-        let hit = self.cache.get(&key).and_then(|list| list.iter().position(|c| c.kernel == k && c.page == page && c.bufs.len() == bufs.len() && c.bufs.iter().zip(bufs).all(|(a, b)| a == *b)));
+        let hit = self.cache.get(&key).and_then(|list| {
+            list.iter().position(|c| {
+                c.kernel == k
+                    && c.page == page
+                    && c.bufs.len() == bufs.len()
+                    && c.bufs.iter().zip(bufs).all(|(a, b)| a == *b)
+            })
+        });
         let idx = match hit {
             Some(i) => i,
             None => {
                 let kern = self.pipes.kernel(k);
                 let mut entries = vec![BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::Buffer(BufferBinding { buffer: &self.pages[page], offset: 0, size: NonZeroU64::new(64) }),
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: &self.pages[page],
+                        offset: 0,
+                        size: NonZeroU64::new(64),
+                    }),
                 }];
                 for (i, b) in bufs.iter().enumerate() {
-                    entries.push(BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() });
+                    entries.push(BindGroupEntry {
+                        binding: i as u32 + 1,
+                        resource: b.as_entire_binding(),
+                    });
                 }
-                let group = self.gpu.device.create_bind_group(&BindGroupDescriptor { label: Some(k), layout: &kern.bgl, entries: &entries });
+                let group = self.gpu.device.create_bind_group(&BindGroupDescriptor {
+                    label: Some(k),
+                    layout: &kern.bgl,
+                    entries: &entries,
+                });
                 let list = self.cache.entry(key).or_default();
-                list.push(Cached { kernel: k, page, bufs: bufs.iter().map(|b| (*b).clone()).collect(), group });
+                list.push(Cached {
+                    kernel: k,
+                    page,
+                    bufs: bufs.iter().map(|b| (*b).clone()).collect(),
+                    group,
+                });
                 list.len() - 1
             }
         };
@@ -455,7 +592,10 @@ pub enum NoPass {}
 impl<'a, K: KernelSet> Rec<'a, NoPass, K> {
     /// A compute pass on `enc` recording through `ctx`.
     #[allow(clippy::new_ret_no_self)] // the pass type is the encoder's
-    pub fn new<E: Encoder + ?Sized>(ctx: &'a mut Ctx<K>, enc: &'a mut E) -> Rec<'a, E::Pass<'a>, K> {
+    pub fn new<E: Encoder + ?Sized>(
+        ctx: &'a mut Ctx<K>,
+        enc: &'a mut E,
+    ) -> Rec<'a, E::Pass<'a>, K> {
         let pass = enc.begin_compute("nf");
         Rec { pass, ctx }
     }
@@ -469,10 +609,24 @@ impl<'a, P: ComputeRecorder, K: KernelSet> Rec<'a, P, K> {
         self.dispatch_any(k, bufs, p, groups, None)
     }
     /// Dispatch whose workgroup counts are read from `args` (3 u32 at byte `offset`) on the GPU.
-    pub fn dispatch_indirect(&mut self, k: &'static str, bufs: &[&Buffer], p: Params, args: &Buffer, offset: u64) {
+    pub fn dispatch_indirect(
+        &mut self,
+        k: &'static str,
+        bufs: &[&Buffer],
+        p: Params,
+        args: &Buffer,
+        offset: u64,
+    ) {
         self.dispatch_any(k, bufs, p, [0; 3], Some((args, offset)))
     }
-    fn dispatch_any(&mut self, k: &'static str, bufs: &[&Buffer], p: Params, groups: [u32; 3], indirect: Option<(&Buffer, u64)>) {
+    fn dispatch_any(
+        &mut self,
+        k: &'static str,
+        bufs: &[&Buffer],
+        p: Params,
+        groups: [u32; 3],
+        indirect: Option<(&Buffer, u64)>,
+    ) {
         let (page, off) = self.ctx.slot(&p);
         let pipes = self.ctx.pipes.clone();
         let bg = self.ctx.group(k, page, bufs);
@@ -484,10 +638,27 @@ impl<'a, P: ComputeRecorder, K: KernelSet> Rec<'a, P, K> {
         }
     }
     pub fn fill(&mut self, buf: &Buffer, count: u32, v: f32) {
-        self.dispatch("fill", &[buf], Params { d: [count, 0, 0, 0], f: [v, 0.0, 0.0, 0.0], ..Default::default() }, groups1(count));
+        self.dispatch(
+            "fill",
+            &[buf],
+            Params {
+                d: [count, 0, 0, 0],
+                f: [v, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            groups1(count),
+        );
     }
     pub fn copy(&mut self, a: &Buffer, b: &Buffer, count: u32) {
-        self.dispatch("copy", &[a, b], Params { d: [count, 0, 0, 0], ..Default::default() }, groups1(count));
+        self.dispatch(
+            "copy",
+            &[a, b],
+            Params {
+                d: [count, 0, 0, 0],
+                ..Default::default()
+            },
+            groups1(count),
+        );
     }
 }
 

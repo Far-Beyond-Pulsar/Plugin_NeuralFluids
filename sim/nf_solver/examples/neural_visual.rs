@@ -23,7 +23,13 @@ fn noise(c: &[[f32; 4]], d: [usize; 3]) -> f64 {
         for y in 1..d[1] - 1 {
             for x in 1..d[0] - 1 {
                 let i = x + d[0] * (y + d[1] * z);
-                let nb = (c[i - 1][0] + c[i + 1][0] + c[i - d[0]][0] + c[i + d[0]][0] + c[i - d[0] * d[1]][0] + c[i + d[0] * d[1]][0]) / 6.0;
+                let nb = (c[i - 1][0]
+                    + c[i + 1][0]
+                    + c[i - d[0]][0]
+                    + c[i + d[0]][0]
+                    + c[i - d[0] * d[1]][0]
+                    + c[i + d[0] * d[1]][0])
+                    / 6.0;
                 if c[i][0] > 0.02 || nb > 0.02 {
                     s += (c[i][0] - nb).abs() as f64;
                     n += 1;
@@ -45,16 +51,74 @@ fn main() {
         _ => scenes::smoke_plume(g, dims),
     };
     let methods = [
-        M { name: "Exact (PCG, reference)", kind: ProjectionKind::Exact, net: false, mg: None },
-        M { name: "MG 2xV(2,2)", kind: ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 }, net: false, mg: None },
-        M { name: "MG 1xV(2,2)", kind: ProjectionKind::Multigrid { vcycles: 1, pre: 2, post: 2 }, net: false, mg: None },
-        M { name: "RBGS 32", kind: ProjectionKind::Rbgs { iters: 32 }, net: false, mg: None },
-        M { name: "Jacobi 32", kind: ProjectionKind::Jacobi { iters: 32 }, net: false, mg: None },
-        M { name: "RBGS 8", kind: ProjectionKind::Rbgs { iters: 8 }, net: false, mg: None },
-        M { name: "Jacobi 8", kind: ProjectionKind::Jacobi { iters: 8 }, net: false, mg: None },
-        M { name: "Neural+2 RBGS", kind: ProjectionKind::Neural { polish_sweeps: 2 }, net: true, mg: None },
-        M { name: "Neural+8 RBGS", kind: ProjectionKind::Neural { polish_sweeps: 8 }, net: true, mg: None },
-        M { name: "Neural+1xV(1,1)", kind: ProjectionKind::Neural { polish_sweeps: 0 }, net: true, mg: Some((1, 1, 1)) },
+        M {
+            name: "Exact (PCG, reference)",
+            kind: ProjectionKind::Exact,
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "MG 2xV(2,2)",
+            kind: ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "MG 1xV(2,2)",
+            kind: ProjectionKind::Multigrid {
+                vcycles: 1,
+                pre: 2,
+                post: 2,
+            },
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "RBGS 32",
+            kind: ProjectionKind::Rbgs { iters: 32 },
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "Jacobi 32",
+            kind: ProjectionKind::Jacobi { iters: 32 },
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "RBGS 8",
+            kind: ProjectionKind::Rbgs { iters: 8 },
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "Jacobi 8",
+            kind: ProjectionKind::Jacobi { iters: 8 },
+            net: false,
+            mg: None,
+        },
+        M {
+            name: "Neural+2 RBGS",
+            kind: ProjectionKind::Neural { polish_sweeps: 2 },
+            net: true,
+            mg: None,
+        },
+        M {
+            name: "Neural+8 RBGS",
+            kind: ProjectionKind::Neural { polish_sweeps: 8 },
+            net: true,
+            mg: None,
+        },
+        M {
+            name: "Neural+1xV(1,1)",
+            kind: ProjectionKind::Neural { polish_sweeps: 0 },
+            net: true,
+            mg: Some((1, 1, 1)),
+        },
     ];
     let (dt, total_steps, snaps) = (0.02f32, 150usize, [50usize, 100, 150]);
     let d = dims.map(|x| x as usize);
@@ -83,10 +147,25 @@ fn main() {
                     ref_fields.push(c.clone());
                 }
                 let r = &ref_fields[si];
-                let (num, den) = c.iter().zip(r).fold((0.0f64, 0.0f64), |(a, b), (x, y)| (a + ((x[0] - y[0]) as f64).powi(2), b + (y[0] as f64).powi(2)));
+                let (num, den) = c.iter().zip(r).fold((0.0f64, 0.0f64), |(a, b), (x, y)| {
+                    (
+                        a + ((x[0] - y[0]) as f64).powi(2),
+                        b + (y[0] as f64).powi(2),
+                    )
+                });
                 let rmass: f64 = r.iter().map(|v| v[0] as f64).sum();
                 let rn = noise(r, d);
-                writeln!(csv, "\"{}\",{:.2},{mass:.2},{:.4},{:.4},{nz:.5},{:.3},{:.3e}", m.name, step as f32 * dt, mass / rmass, (num / den.max(1e-30)).sqrt(), nz / rn, st.max_div_after / st.max_d.max(1e-20)).unwrap();
+                writeln!(
+                    csv,
+                    "\"{}\",{:.2},{mass:.2},{:.4},{:.4},{nz:.5},{:.3},{:.3e}",
+                    m.name,
+                    step as f32 * dt,
+                    mass / rmass,
+                    (num / den.max(1e-30)).sqrt(),
+                    nz / rn,
+                    st.max_div_after / st.max_d.max(1e-20)
+                )
+                .unwrap();
                 row.push(species_slice(&s, 2, d[2] / 2, 1.0));
             }
         }

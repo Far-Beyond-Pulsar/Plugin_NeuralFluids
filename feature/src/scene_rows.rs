@@ -30,7 +30,11 @@ pub struct NeuralFluidsRowSources {
 }
 
 /// Neural fluids's row join over the source rows at `sources`.
-pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: NeuralFluidsRowSources) -> RowJoin {
+pub fn scene_rows(
+    device: &wgpu::Device,
+    keys: RowJoinKeys,
+    sources: NeuralFluidsRowSources,
+) -> RowJoin {
     RowJoin::new(
         device,
         "NeuralFluidsRows",

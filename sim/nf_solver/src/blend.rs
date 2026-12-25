@@ -22,7 +22,11 @@ pub struct SimClock {
 
 impl SimClock {
     pub fn new(rate: SimRate) -> Self {
-        SimClock { rate, acc: 0.0, max_steps: 8 }
+        SimClock {
+            rate,
+            acc: 0.0,
+            max_steps: 8,
+        }
     }
     /// Seconds per simulation step.
     pub fn dt(&self) -> f32 {
@@ -59,7 +63,12 @@ impl StateBlend {
         Self::with_pipes(gpu, &Pipes::shared(gpu), floats)
     }
     pub fn with_pipes(gpu: &Arc<Gpu>, pipes: &Arc<Pipes>, floats: u32) -> Self {
-        StateBlend { ctx: Ctx::new(gpu, pipes), prev: gpu.storage("blend prev", floats as u64 * 4), out: gpu.storage("blend out", floats as u64 * 4), floats }
+        StateBlend {
+            ctx: Ctx::new(gpu, pipes),
+            prev: gpu.storage("blend prev", floats as u64 * 4),
+            out: gpu.storage("blend out", floats as u64 * 4),
+            floats,
+        }
     }
     /// Record the state before a simulation step (call before the step is submitted).
     pub fn capture<E: Encoder + ?Sized>(&self, enc: &mut E, src: &Buffer) {
@@ -78,7 +87,16 @@ impl StateBlend {
         self.ctx.reset();
         {
             let mut rec = Rec::new(&mut self.ctx, enc);
-            rec.dispatch("lerp_f", &[&self.prev, cur, &self.out], Params { d: [self.floats, 0, 0, 0], f: [alpha, 0.0, 0.0, 0.0], ..Default::default() }, groups1(self.floats));
+            rec.dispatch(
+                "lerp_f",
+                &[&self.prev, cur, &self.out],
+                Params {
+                    d: [self.floats, 0, 0, 0],
+                    f: [alpha, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                groups1(self.floats),
+            );
         }
         self.ctx.flush();
         &self.out

@@ -11,14 +11,32 @@ fn heavy_light(dims: [u32; 3], dx: f32) -> FluidConfig {
 #[test]
 fn hydrostatic_rest() {
     let Some(gpu) = gpu() else { return };
-    for (name, kind) in [("Exact", ProjectionKind::Exact), ("MG 2xV(2,2)", ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 })] {
+    for (name, kind) in [
+        ("Exact", ProjectionKind::Exact),
+        (
+            "MG 2xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
+        ),
+    ] {
         let dims = [16u32, 32, 16];
         let dx = 1.0 / 16.0;
         let mut cfg = heavy_light(dims, dx);
         cfg.projection = kind;
         let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), cfg);
         // heavy layer fills the bottom half exactly (interface on a cell face)
-        let c: Vec<[f32; 4]> = (0..s.n_cells()).map(|i| if (i / 16) % 32 < 16 { [1.0, 0.0, 0.0, 0.0] } else { [0.0; 4] }).collect();
+        let c: Vec<[f32; 4]> = (0..s.n_cells())
+            .map(|i| {
+                if (i / 16) % 32 < 16 {
+                    [1.0, 0.0, 0.0, 0.0]
+                } else {
+                    [0.0; 4]
+                }
+            })
+            .collect();
         s.upload_species(&c);
         let mut worst = 0.0f32;
         for _ in 0..50 {
@@ -34,7 +52,11 @@ fn hydrostatic_rest() {
         assert!(worst / scale < 1e-3, "{name}: {}", worst / scale);
         // and the layer did not move
         let c2 = s.read_species();
-        let drift = c.iter().zip(&c2).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+        let drift = c
+            .iter()
+            .zip(&c2)
+            .map(|(a, b)| (a[0] - b[0]).abs())
+            .fold(0.0, f32::max);
         println!("  max change of the species fraction {drift:.3e}");
         assert!(drift < 1e-3);
     }
@@ -42,8 +64,16 @@ fn hydrostatic_rest() {
 
 fn swirl(p: [f32; 3]) -> [f32; 3] {
     // divergence-free: two counter-rotating cells from a stream function, plus a z-swirl
-    let (x, y, z) = (p[0] * std::f32::consts::PI, p[1] * std::f32::consts::PI, p[2] * std::f32::consts::PI);
-    [1.5 * x.sin() * y.cos() * z.cos(), -0.75 * x.cos() * y.sin() * z.cos(), -0.75 * x.cos() * y.cos() * z.sin()]
+    let (x, y, z) = (
+        p[0] * std::f32::consts::PI,
+        p[1] * std::f32::consts::PI,
+        p[2] * std::f32::consts::PI,
+    );
+    [
+        1.5 * x.sin() * y.cos() * z.cos(),
+        -0.75 * x.cos() * y.sin() * z.cos(),
+        -0.75 * x.cos() * y.cos() * z.sin(),
+    ]
 }
 
 #[test]
@@ -51,7 +81,28 @@ fn species_mass_conservation_closed_box() {
     let Some(gpu) = gpu() else { return };
     let dims = [32u32, 32, 32];
     let dx = 1.0 / 32.0;
-    for (name, scheme, fix) in [("MacCormack+limiter+mass fix", AdvectionScheme::MacCormack, true), ("MacCormack+limiter, NO mass fix", AdvectionScheme::MacCormack, false), ("semi-Lagrangian+mass fix", AdvectionScheme::SemiLagrangian, true), ("semi-Lagrangian, NO mass fix", AdvectionScheme::SemiLagrangian, false)] {
+    for (name, scheme, fix) in [
+        (
+            "MacCormack+limiter+mass fix",
+            AdvectionScheme::MacCormack,
+            true,
+        ),
+        (
+            "MacCormack+limiter, NO mass fix",
+            AdvectionScheme::MacCormack,
+            false,
+        ),
+        (
+            "semi-Lagrangian+mass fix",
+            AdvectionScheme::SemiLagrangian,
+            true,
+        ),
+        (
+            "semi-Lagrangian, NO mass fix",
+            AdvectionScheme::SemiLagrangian,
+            false,
+        ),
+    ] {
         let mut cfg = FluidConfig::new(dims, dx);
         let mut sp = Species::new("dye", 1.0); // same density as the ambient: pure passive transport
         sp.extinction = 1.0;
@@ -65,7 +116,10 @@ fn species_mass_conservation_closed_box() {
         let c: Vec<[f32; 4]> = (0..s.n_cells())
             .map(|i| {
                 let (x, y, z) = (i % 32, (i / 32) % 32, i / 1024);
-                let r = (((x as f32 - 11.0).powi(2) + (y as f32 - 16.0).powi(2) + (z as f32 - 16.0).powi(2)) as f32).sqrt();
+                let r = (((x as f32 - 11.0).powi(2)
+                    + (y as f32 - 16.0).powi(2)
+                    + (z as f32 - 16.0).powi(2)) as f32)
+                    .sqrt();
                 [(1.0 - (r - 6.0) / 2.0).clamp(0.0, 1.0), 0.0, 0.0, 0.0]
             })
             .collect();
@@ -80,13 +134,18 @@ fn species_mass_conservation_closed_box() {
             }
         }
         let cc = s.read_species();
-        let (mn, mx) = cc.iter().fold((1e9f32, -1e9f32), |(a, b), v| (a.min(v[0]), b.max(v[0])));
+        let (mn, mx) = cc
+            .iter()
+            .fold((1e9f32, -1e9f32), |(a, b), v| (a.min(v[0]), b.max(v[0])));
         let drift = ((s.species_totals()[0] - m0) / m0).abs();
         println!("mass ({name}): m0 {m0:.3}, final drift {drift:.3e}, max drift over run {maxd:.3e}, range [{mn:.3e}, {mx:.4}], substeps last {}", s.last_substeps);
         if scheme == AdvectionScheme::MacCormack && fix {
             assert!(drift < 1e-3, "{drift}");
         }
-        assert!(mn >= -1e-6 && mx <= 1.0 + 1e-5, "limiter/clamp violated: {mn} {mx}");
+        assert!(
+            mn >= -1e-6 && mx <= 1.0 + 1e-5,
+            "limiter/clamp violated: {mn} {mx}"
+        );
     }
 }
 
@@ -105,7 +164,11 @@ fn rt_amplitude(c: &[[f32; 4]], dims: [u32; 3], dx: f32) -> f32 {
         hs[x] = h_tot - s / nz as f32; // interface height of the column (heavy fluid on top)
     }
     let mean = hs.iter().sum::<f32>() / nx as f32;
-    (0..nx).map(|x| (hs[x] - mean) * (k * (x as f32 + 0.5) * dx).cos()).sum::<f32>() * 2.0 / nx as f32
+    (0..nx)
+        .map(|x| (hs[x] - mean) * (k * (x as f32 + 0.5) * dx).cos())
+        .sum::<f32>()
+        * 2.0
+        / nx as f32
 }
 
 #[test]
@@ -119,7 +182,17 @@ fn rayleigh_taylor_growth_rate() {
     let sigma = (a_t * g * k).sqrt();
     let a0 = 0.01f32;
     let mut res = vec![];
-    for (name, kind) in [("Exact", ProjectionKind::Exact), ("MG 2xV(2,2)", ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 })] {
+    for (name, kind) in [
+        ("Exact", ProjectionKind::Exact),
+        (
+            "MG 2xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
+        ),
+    ] {
         let mut cfg = heavy_light(dims, dx);
         cfg.projection = kind;
         let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), cfg);
@@ -160,9 +233,24 @@ fn rayleigh_taylor_growth_rate() {
 fn sphere_cfg(dims: [u32; 3], dx: f32, vel: [f32; 3], kinematic: bool) -> FluidConfig {
     let mut cfg = FluidConfig::new(dims, dx);
     cfg.gravity = [0.0; 3];
-    cfg.boundaries = Boundaries { open_lo: [true, false, false], open_hi: [true, false, false] };
-    let sh = Shape::Sphere { center: [0.5 * dims[0] as f32 * dx, 0.5 * dims[1] as f32 * dx, 0.5 * dims[2] as f32 * dx], radius: 6.0 * dx };
-    cfg.colliders = vec![Collider { shape: sh, velocity: vel, angular_velocity: [0.0; 3], kinematic }];
+    cfg.boundaries = Boundaries {
+        open_lo: [true, false, false],
+        open_hi: [true, false, false],
+    };
+    let sh = Shape::Sphere {
+        center: [
+            0.5 * dims[0] as f32 * dx,
+            0.5 * dims[1] as f32 * dx,
+            0.5 * dims[2] as f32 * dx,
+        ],
+        radius: 6.0 * dx,
+    };
+    cfg.colliders = vec![Collider {
+        shape: sh,
+        velocity: vel,
+        angular_velocity: [0.0; 3],
+        kinematic,
+    }];
     cfg.projection = ProjectionKind::Exact;
     cfg
 }
@@ -172,7 +260,11 @@ fn flow_past_sphere() {
     let Some(gpu) = gpu() else { return };
     let dims = [48u32, 32, 32];
     let dx = 1.0 / 32.0;
-    let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), sphere_cfg(dims, dx, [0.0; 3], false));
+    let mut s = FluidSystem::with_pipes(
+        &gpu,
+        &pipes().unwrap(),
+        sphere_cfg(dims, dx, [0.0; 3], false),
+    );
     s.set_velocity(|_| [1.0, 0.0, 0.0]);
     for _ in 0..3 {
         s.step(0.01);
@@ -187,7 +279,14 @@ fn flow_past_sphere() {
                 let i = x + nx * (y + ny * z);
                 if lab[i] == SOLID {
                     n_solid += 1;
-                    for f in [u[x + (nx + 1) * (y + ny * z)], u[x + 1 + (nx + 1) * (y + ny * z)], v[x + nx * (y + (ny + 1) * z)], v[x + nx * (y + 1 + (ny + 1) * z)], w[i], w[i + nx * ny]] {
+                    for f in [
+                        u[x + (nx + 1) * (y + ny * z)],
+                        u[x + 1 + (nx + 1) * (y + ny * z)],
+                        v[x + nx * (y + (ny + 1) * z)],
+                        v[x + nx * (y + 1 + (ny + 1) * z)],
+                        w[i],
+                        w[i + nx * ny],
+                    ] {
                         worst_in = worst_in.max(f.abs());
                     }
                 }
@@ -195,7 +294,13 @@ fn flow_past_sphere() {
         }
     }
     let st = s.proj.residual(&s.g);
-    let outside = s.speed_field().iter().zip(&lab).filter(|(_, l)| **l == FLUID).map(|(v, _)| *v).fold(0.0f32, f32::max);
+    let outside = s
+        .speed_field()
+        .iter()
+        .zip(&lab)
+        .filter(|(_, l)| **l == FLUID)
+        .map(|(v, _)| *v)
+        .fold(0.0f32, f32::max);
     println!("sphere: {n_solid} solid cells, max |normal velocity| on solid faces {worst_in:.3e}; max|div| outside {:.3e} (max|D| {:.3e}), max outside speed {outside:.3}", st.max_div_after, st.max_d);
     assert!(n_solid > 500);
     assert_eq!(worst_in, 0.0);
@@ -208,7 +313,11 @@ fn moving_sphere_wall_velocity() {
     let Some(gpu) = gpu() else { return };
     let dims = [48u32, 32, 32];
     let dx = 1.0 / 32.0;
-    let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), sphere_cfg(dims, dx, [0.5, 0.0, 0.0], true));
+    let mut s = FluidSystem::with_pipes(
+        &gpu,
+        &pipes().unwrap(),
+        sphere_cfg(dims, dx, [0.5, 0.0, 0.0], true),
+    );
     for _ in 0..4 {
         s.step(0.01);
     }
@@ -249,14 +358,39 @@ fn determinism_bit_identical() {
         runs.push((s.read_species(), u, v, w, s.last_substeps));
     }
     assert_eq!(runs[0].4, runs[1].4);
-    assert!(runs[0].0.iter().zip(&runs[1].0).all(|(a, b)| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())));
-    for (a, b) in [(&runs[0].1, &runs[1].1), (&runs[0].2, &runs[1].2), (&runs[0].3, &runs[1].3)] {
-        assert!(a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()), "velocity differs");
+    assert!(runs[0]
+        .0
+        .iter()
+        .zip(&runs[1].0)
+        .all(|(a, b)| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())));
+    for (a, b) in [
+        (&runs[0].1, &runs[1].1),
+        (&runs[0].2, &runs[1].2),
+        (&runs[0].3, &runs[1].3),
+    ] {
+        assert!(
+            a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "velocity differs"
+        );
     }
-    assert!(runs[0].1.iter().chain(&runs[0].2).chain(&runs[0].3).all(|x| x.is_finite()), "NaN/inf in velocity");
+    assert!(
+        runs[0]
+            .1
+            .iter()
+            .chain(&runs[0].2)
+            .chain(&runs[0].3)
+            .all(|x| x.is_finite()),
+        "NaN/inf in velocity"
+    );
     assert!(runs[0].0.iter().all(|c| c[0].is_finite()));
-    assert!(runs[0].1.iter().any(|x| x.abs() > 1e-3), "plume did not move");
-    println!("determinism: two 25-step plume runs bit-identical (species, u, v, w), substeps {}", runs[0].4);
+    assert!(
+        runs[0].1.iter().any(|x| x.abs() > 1e-3),
+        "plume did not move"
+    );
+    println!(
+        "determinism: two 25-step plume runs bit-identical (species, u, v, w), substeps {}",
+        runs[0].4
+    );
 }
 
 #[test]
@@ -267,11 +401,24 @@ fn every_scene_runs_finite_and_moves() {
             s.step(info.dt);
         }
         let [u, v, w] = s.read_velocity();
-        assert!(u.iter().chain(&v).chain(&w).all(|x| x.is_finite()), "{}: non-finite velocity", info.name);
+        assert!(
+            u.iter().chain(&v).chain(&w).all(|x| x.is_finite()),
+            "{}: non-finite velocity",
+            info.name
+        );
         let c = s.read_species();
-        assert!(c.iter().all(|x| x[0].is_finite() && x[0] >= -1e-6 && x[0] <= 1.0 + 1e-5), "{}: species out of [0,1]", info.name);
+        assert!(
+            c.iter()
+                .all(|x| x[0].is_finite() && x[0] >= -1e-6 && x[0] <= 1.0 + 1e-5),
+            "{}: species out of [0,1]",
+            info.name
+        );
         let tot = s.species_totals()[0];
-        let umax = u.iter().chain(&v).chain(&w).fold(0.0f32, |m, x| m.max(x.abs()));
+        let umax = u
+            .iter()
+            .chain(&v)
+            .chain(&w)
+            .fold(0.0f32, |m, x| m.max(x.abs()));
         println!("{}: species total {tot:.1}, max|u| {umax:.2}", info.name);
         assert!(tot > 1.0 && umax > 0.05, "{}: nothing happens", info.name);
     }
@@ -290,10 +437,22 @@ fn forty_colliders_all_act_and_removing_them_frees_their_cells() {
     let mut centres = Vec::new();
     for i in 0..8 {
         for k in 0..5 {
-            centres.push([(4.0 + 7.5 * i as f32) * dx, 16.0 * dx, (6.0 + 12.0 * k as f32) * dx]);
+            centres.push([
+                (4.0 + 7.5 * i as f32) * dx,
+                16.0 * dx,
+                (6.0 + 12.0 * k as f32) * dx,
+            ]);
         }
     }
-    cfg.colliders = centres.iter().map(|&c| Collider::fixed(Shape::Sphere { center: c, radius: 1.5 * dx })).collect();
+    cfg.colliders = centres
+        .iter()
+        .map(|&c| {
+            Collider::fixed(Shape::Sphere {
+                center: c,
+                radius: 1.5 * dx,
+            })
+        })
+        .collect();
     let mut s = FluidSystem::with_pipes(&gpu, &pipes().unwrap(), cfg);
     s.step(0.01);
     let lab = s.read_labels();
@@ -303,15 +462,24 @@ fn forty_colliders_all_act_and_removing_them_frees_their_cells() {
         q[0] + 64 * (q[1] + 32 * q[2])
     };
     let mut ids: Vec<u32> = centres.iter().map(|&c| sid[cell(c)]).collect();
-    assert!(centres.iter().all(|&c| lab[cell(c)] == SOLID), "every sphere's centre cell is solid");
+    assert!(
+        centres.iter().all(|&c| lab[cell(c)] == SOLID),
+        "every sphere's centre cell is solid"
+    );
     ids.sort();
     ids.dedup();
-    println!("40 colliders: {} distinct records hold their centre cells", ids.len());
+    println!(
+        "40 colliders: {} distinct records hold their centre cells",
+        ids.len()
+    );
     assert_eq!(ids.len(), 40);
     assert_eq!(ids, (1..=40).collect::<Vec<u32>>());
     s.set_colliders(&[]);
     s.step(0.01);
-    assert!(s.read_labels().iter().all(|&l| l != SOLID), "no collider left, no solid cell");
+    assert!(
+        s.read_labels().iter().all(|&l| l != SOLID),
+        "no collider left, no solid cell"
+    );
 }
 
 /// A capsule along x spinning about z (no translation): every face between one of its cells and the medium
@@ -330,7 +498,11 @@ fn a_spinning_capsule_drags_the_medium_with_its_surface_velocity() {
     let c = [1.0, 0.75, 0.5];
     let omega = 2.0f32;
     cfg.colliders = vec![Collider {
-        shape: Shape::Capsule { a: [c[0] - 0.5, c[1], c[2]], b: [c[0] + 0.5, c[1], c[2]], radius: 0.1 },
+        shape: Shape::Capsule {
+            a: [c[0] - 0.5, c[1], c[2]],
+            b: [c[0] + 0.5, c[1], c[2]],
+            radius: 0.1,
+        },
         velocity: [0.0; 3],
         angular_velocity: [0.0, 0.0, omega],
         kinematic: false,
@@ -363,20 +535,38 @@ fn a_spinning_capsule_drags_the_medium_with_its_surface_velocity() {
         for y in 0..ny {
             for x in 0..nx {
                 let (px, py) = ((x as f32 + 0.5) * dx, (y as f32 + 0.5) * dx);
-                if px > x0 && px < x1 && (py - c[1]).abs() < 0.2 && lab[x + nx * (y + ny * zc)] == FLUID {
-                    sum += 0.5 * (v[x + nx * (y + (ny + 1) * zc)] + v[x + nx * (y + 1 + (ny + 1) * zc)]) as f64;
+                if px > x0
+                    && px < x1
+                    && (py - c[1]).abs() < 0.2
+                    && lab[x + nx * (y + ny * zc)] == FLUID
+                {
+                    sum += 0.5
+                        * (v[x + nx * (y + (ny + 1) * zc)] + v[x + nx * (y + 1 + (ny + 1) * zc)])
+                            as f64;
                     n += 1;
                 }
             }
         }
         sum / n.max(1) as f64
     };
-    let (right, left) = (mean_v(c[0] + 0.3, c[0] + 0.6), mean_v(c[0] - 0.6, c[0] - 0.3));
+    let (right, left) = (
+        mean_v(c[0] + 0.3, c[0] + 0.6),
+        mean_v(c[0] - 0.6, c[0] - 0.3),
+    );
     println!("spinning capsule: {checked} wall y-faces, worst |v - ω (x - cx)| {worst:.2e} m/s; medium beside the +x end {right:+.3} m/s, beside the −x end {left:+.3} m/s (surface speed there ±{:.2})", omega * 0.45);
     assert!(checked > 100);
-    assert!(worst < 1e-4, "wall faces carry the analytic surface velocity ({worst})");
-    assert!(right > 0.05 && left < -0.05, "the medium turns with the capsule ({right}, {left})");
-    assert!((right + left).abs() < 0.1 * (right - left), "symmetric about the centre ({right}, {left})");
+    assert!(
+        worst < 1e-4,
+        "wall faces carry the analytic surface velocity ({worst})"
+    );
+    assert!(
+        right > 0.05 && left < -0.05,
+        "the medium turns with the capsule ({right}, {left})"
+    );
+    assert!(
+        (right + left).abs() < 0.1 * (right - left),
+        "symmetric about the centre ({right}, {left})"
+    );
 }
 
 /// A kinematic collider moves on the GPU; setting the same pose again puts it back (the table must not take the
@@ -386,7 +576,13 @@ fn setting_a_moved_collider_back_to_its_start_moves_it_back() {
     let Some(gpu) = gpu() else { return };
     let dims = [32u32, 16, 16];
     let dx = 1.0 / 16.0;
-    let start = Collider::moving(Shape::Sphere { center: [0.5, 0.5, 0.5], radius: 0.2 }, [2.0, 0.0, 0.0]);
+    let start = Collider::moving(
+        Shape::Sphere {
+            center: [0.5, 0.5, 0.5],
+            radius: 0.2,
+        },
+        [2.0, 0.0, 0.0],
+    );
     let mut cfg = FluidConfig::new(dims, dx);
     cfg.substeps = Some(1);
     cfg.colliders = vec![start];
@@ -394,7 +590,12 @@ fn setting_a_moved_collider_back_to_its_start_moves_it_back() {
     // several steps in one submission: the last one sees the collider moved by the ones before
     let solid_x = |s: &FluidSystem| {
         let lab = s.read_labels();
-        let xs: Vec<f32> = lab.iter().enumerate().filter(|(_, &l)| l == SOLID).map(|(i, _)| ((i % 32) as f32 + 0.5) * dx).collect();
+        let xs: Vec<f32> = lab
+            .iter()
+            .enumerate()
+            .filter(|(_, &l)| l == SOLID)
+            .map(|(i, _)| ((i % 32) as f32 + 0.5) * dx)
+            .collect();
         xs.iter().sum::<f32>() / xs.len().max(1) as f32
     };
     let run = |s: &mut FluidSystem| {

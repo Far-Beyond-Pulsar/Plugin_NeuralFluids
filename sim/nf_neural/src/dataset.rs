@@ -86,7 +86,9 @@ impl Modes {
     fn eval(&self, p: [f32; 3]) -> f32 {
         let mut s = 0.0;
         for i in 0..self.k.len() {
-            s += self.a[i] * (self.k[i][0] * p[0] + self.k[i][1] * p[1] + self.k[i][2] * p[2] + self.ph[i]).cos();
+            s += self.a[i]
+                * (self.k[i][0] * p[0] + self.k[i][1] * p[1] + self.k[i][2] * p[2] + self.ph[i])
+                    .cos();
         }
         s
     }
@@ -118,7 +120,11 @@ fn density_t(rng: &mut Rng, dims: [usize; 3]) -> Box<dyn Fn([f32; 3]) -> f32> {
             let blobs: Vec<([f32; 3], f32, f32)> = (0..k)
                 .map(|_| {
                     (
-                        [rng.f32() * dims[0] as f32, rng.f32() * dims[1] as f32, rng.f32() * dims[2] as f32],
+                        [
+                            rng.f32() * dims[0] as f32,
+                            rng.f32() * dims[1] as f32,
+                            rng.f32() * dims[2] as f32,
+                        ],
                         rng.range(0.08, 0.35) * n,
                         rng.range(0.6, 1.2),
                     )
@@ -146,9 +152,17 @@ fn density_t(rng: &mut Rng, dims: [usize; 3]) -> Box<dyn Fn([f32; 3]) -> f32> {
             cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let mut levels = vec![if rng.chance(0.5) { 0.0 } else { rng.f32() }];
             for _ in 0..layers {
-                levels.push(if rng.chance(0.6) { (levels.last().unwrap() < &0.5) as u8 as f32 } else { rng.f32() });
+                levels.push(if rng.chance(0.6) {
+                    (levels.last().unwrap() < &0.5) as u8 as f32
+                } else {
+                    rng.f32()
+                });
             }
-            let width = if rng.chance(0.5) { 0.25 } else { rng.range(0.5, 5.0) };
+            let width = if rng.chance(0.5) {
+                0.25
+            } else {
+                rng.range(0.5, 5.0)
+            };
             Box::new(move |p| {
                 let s = p[axis];
                 let mut t = levels[0];
@@ -199,7 +213,9 @@ fn make_labels(rng: &mut Rng, cfg: &GenConfig) -> (Vec<u32>, Vec<u8>, [bool; 6])
                 for z in 0..nz {
                     for y in 0..ny {
                         for x in 0..nx {
-                            let d2 = (x as f32 + 0.5 - c[0]).powi(2) + (y as f32 + 0.5 - c[1]).powi(2) + (z as f32 + 0.5 - c[2]).powi(2);
+                            let d2 = (x as f32 + 0.5 - c[0]).powi(2)
+                                + (y as f32 + 0.5 - c[1]).powi(2)
+                                + (z as f32 + 0.5 - c[2]).powi(2);
                             if d2 < r * r {
                                 label[idx(x, y, z)] = AIR;
                             }
@@ -214,13 +230,24 @@ fn make_labels(rng: &mut Rng, cfg: &GenConfig) -> (Vec<u32>, Vec<u8>, [bool; 6])
         for s in 0..count {
             let c = [rng.f32() * f[0], rng.f32() * f[1], rng.f32() * f[2]];
             let sphere = rng.chance(0.5);
-            let half = [rng.range(0.06, 0.25) * f[0], rng.range(0.06, 0.25) * f[1], rng.range(0.06, 0.25) * f[2]];
+            let half = [
+                rng.range(0.06, 0.25) * f[0],
+                rng.range(0.06, 0.25) * f[1],
+                rng.range(0.06, 0.25) * f[2],
+            ];
             for z in 0..nz {
                 for y in 0..ny {
                     for x in 0..nx {
-                        let p = [x as f32 + 0.5 - c[0], y as f32 + 0.5 - c[1], z as f32 + 0.5 - c[2]];
+                        let p = [
+                            x as f32 + 0.5 - c[0],
+                            y as f32 + 0.5 - c[1],
+                            z as f32 + 0.5 - c[2],
+                        ];
                         let inside = if sphere {
-                            (p[0] / half[0]).powi(2) + (p[1] / half[1]).powi(2) + (p[2] / half[2]).powi(2) < 1.0
+                            (p[0] / half[0]).powi(2)
+                                + (p[1] / half[1]).powi(2)
+                                + (p[2] / half[2]).powi(2)
+                                < 1.0
                         } else {
                             p[0].abs() < half[0] && p[1].abs() < half[1] && p[2].abs() < half[2]
                         };
@@ -285,7 +312,8 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
     for z in 0..nz {
         for y in 0..ny {
             for x in 0..nx {
-                rho[idx(x, y, z)] = (ln_r * tf([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5])).exp();
+                rho[idx(x, y, z)] =
+                    (ln_r * tf([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5])).exp();
             }
         }
     }
@@ -294,7 +322,12 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
     let mut case = Case::empty(dims);
     case.label = label;
     // beta for a face between optional cells (None = outside the domain on a side that is `open`)
-    let face_beta = |lo: Option<usize>, hi: Option<usize>, open_side: bool, label: &[u32], rho: &[f32]| -> f32 {
+    let face_beta = |lo: Option<usize>,
+                     hi: Option<usize>,
+                     open_side: bool,
+                     label: &[u32],
+                     rho: &[f32]|
+     -> f32 {
         match (lo, hi) {
             (Some(a), Some(b)) => {
                 let (la, lb) = (label[a], label[b]);
@@ -358,7 +391,11 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
     let nb = rng.below(4);
     let blobs: Vec<Blob> = (0..nb)
         .map(|_| Blob {
-            c: [rng.f32() * nx as f32, rng.f32() * ny as f32, rng.f32() * nz as f32],
+            c: [
+                rng.f32() * nx as f32,
+                rng.f32() * ny as f32,
+                rng.f32() * nz as f32,
+            ],
             sigma: rng.range(0.05, 0.25) * nx as f32,
             amp: [rng.normal(), rng.normal(), rng.normal()],
         })
@@ -381,7 +418,11 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
             }
         }
     }
-    let mut mac = Mac { u: vec![0.0; case.bx.len()], v: vec![0.0; case.by.len()], w: vec![0.0; case.bz.len()] };
+    let mut mac = Mac {
+        u: vec![0.0; case.bx.len()],
+        v: vec![0.0; case.by.len()],
+        w: vec![0.0; case.bz.len()],
+    };
     // adjacent solid velocity for a wall face
     let wall_vel = |a: Option<usize>, b: Option<usize>, comp: usize| -> f32 {
         for c in [a, b].into_iter().flatten() {
@@ -453,7 +494,8 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
                 if case.label[i] != FLUID {
                     continue;
                 }
-                case.d[i] = mac.u[ui(dims, x + 1, y, z)] - mac.u[ui(dims, x, y, z)] + mac.v[vi(dims, x, y + 1, z)]
+                case.d[i] = mac.u[ui(dims, x + 1, y, z)] - mac.u[ui(dims, x, y, z)]
+                    + mac.v[vi(dims, x, y + 1, z)]
                     - mac.v[vi(dims, x, y, z)]
                     + mac.w[wi(dims, x, y, z + 1)]
                     - mac.w[wi(dims, x, y, z)];
@@ -490,13 +532,19 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
                 for x in 0..nx {
                     let i = idx(x, y, z);
                     if case.label[i] == FLUID {
-                        case.q_prev[i] = alpha * src[i] + noise_amp * m.eval([x as f32, y as f32, z as f32]);
+                        case.q_prev[i] =
+                            alpha * src[i] + noise_amp * m.eval([x as f32, y as f32, z as f32]);
                     }
                 }
             }
         }
     }
-    Generated { case, mac, ref_iters, ref_res }
+    Generated {
+        case,
+        mac,
+        ref_iters,
+        ref_res,
+    }
 }
 
 #[cfg(test)]
@@ -520,7 +568,8 @@ mod tests {
     #[test]
     fn statistics_cover_the_design_space() {
         let cfg = GenConfig::train([32, 32, 32]);
-        let (mut air, mut solid, mut open_cases, mut max_ratio, mut zero_warm) = (0, 0, 0, 1.0f32, 0);
+        let (mut air, mut solid, mut open_cases, mut max_ratio, mut zero_warm) =
+            (0, 0, 0, 1.0f32, 0);
         let mut bad = 0;
         let total = 60;
         for s in 0..total {
@@ -556,11 +605,27 @@ mod tests {
             if open_case {
                 open_cases += 1;
             }
-            let bmax = c.bx.iter().chain(&c.by).chain(&c.bz).cloned().fold(0.0, f32::max);
-            let bmin = c.bx.iter().chain(&c.by).chain(&c.bz).cloned().filter(|&b| b > 0.0).fold(f32::MAX, f32::min);
+            let bmax =
+                c.bx.iter()
+                    .chain(&c.by)
+                    .chain(&c.bz)
+                    .cloned()
+                    .fold(0.0, f32::max);
+            let bmin =
+                c.bx.iter()
+                    .chain(&c.by)
+                    .chain(&c.bz)
+                    .cloned()
+                    .filter(|&b| b > 0.0)
+                    .fold(f32::MAX, f32::min);
             max_ratio = max_ratio.max(bmax / bmin);
             if g.ref_res > 1e-5 {
-                eprintln!("unsolved seed {} iters {} res {:.2e}", 1000 + s, g.ref_iters, g.ref_res);
+                eprintln!(
+                    "unsolved seed {} iters {} res {:.2e}",
+                    1000 + s,
+                    g.ref_iters,
+                    g.ref_res
+                );
                 bad += 1;
             }
             assert!(c.q_ref.iter().all(|v| v.is_finite()));
@@ -568,7 +633,10 @@ mod tests {
         eprintln!("air {air} solid {solid} open {open_cases} zero_warm {zero_warm} max_beta_ratio {max_ratio} unsolved {bad}/{total}");
         assert!(air >= 10 && solid >= 15 && open_cases >= 3 && zero_warm >= 15 && zero_warm <= 50);
         assert!(max_ratio > 500.0, "max beta ratio {max_ratio}");
-        assert!(bad == 0, "{bad} cases exceed 1e-5 true residual (f32 rounding of x)");
+        assert!(
+            bad == 0,
+            "{bad} cases exceed 1e-5 true residual (f32 rounding of x)"
+        );
     }
 
     #[test]

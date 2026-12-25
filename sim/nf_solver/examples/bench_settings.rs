@@ -39,7 +39,13 @@ fn run(gpu: &std::sync::Arc<Gpu>, scene: &str, n: u32, p: &FluidPreset) -> Run {
         }
     }
     let r = s.proj.residual(&s.g);
-    Run { ms, species: s.read_species(), mass0, mass: s.species_totals()[0], div: (r.max_div_after / r.max_d.max(1e-12)) as f64 }
+    Run {
+        ms,
+        species: s.read_species(),
+        mass0,
+        mass: s.species_totals()[0],
+        div: (r.max_div_after / r.max_d.max(1e-12)) as f64,
+    }
 }
 
 fn median(v: &[f64]) -> f64 {
@@ -51,7 +57,10 @@ fn median(v: &[f64]) -> f64 {
 fn main() {
     let gpu = Gpu::new().expect("gpu");
     let mut csv = String::from("bench,scene,variant,metric,value,unit\n");
-    println!("adapter {} (check nvidia-smi: other GPU work adds noise)", gpu.adapter_name);
+    println!(
+        "adapter {} (check nvidia-smi: other GPU work adds noise)",
+        gpu.adapter_name
+    );
     for scene in ["smoke_plume", "rayleigh_taylor", "pillars"] {
         for n in [64u32, 128] {
             let levels = QualityLevel::ALL;
@@ -59,18 +68,34 @@ fn main() {
             for _ in 0..ROUNDS {
                 for (i, l) in levels.iter().enumerate() {
                     let r = run(&gpu, scene, n, &FluidPreset::of(*l));
-                    if best[i].as_ref().map_or(true, |b| median(&r.ms) < median(&b.ms)) {
+                    if best[i]
+                        .as_ref()
+                        .map_or(true, |b| median(&r.ms) < median(&b.ms))
+                    {
                         best[i] = Some(r);
                     }
                 }
             }
-            let fi = levels.iter().position(|l| *l == QualityLevel::Faithful).unwrap();
+            let fi = levels
+                .iter()
+                .position(|l| *l == QualityLevel::Faithful)
+                .unwrap();
             let reference = best[fi].as_ref().unwrap();
             let rsum: f64 = reference.species.iter().map(|v| v[0] as f64).sum();
             for (i, l) in levels.iter().enumerate() {
                 let r = best[i].as_ref().unwrap();
-                let (med, mn, mx) = (median(&r.ms), r.ms.iter().cloned().fold(f64::MAX, f64::min), r.ms.iter().cloned().fold(0.0, f64::max));
-                let err = r.species.iter().zip(&reference.species).map(|(a, b)| (a[0] - b[0]).abs() as f64).sum::<f64>() / rsum.max(1e-12);
+                let (med, mn, mx) = (
+                    median(&r.ms),
+                    r.ms.iter().cloned().fold(f64::MAX, f64::min),
+                    r.ms.iter().cloned().fold(0.0, f64::max),
+                );
+                let err = r
+                    .species
+                    .iter()
+                    .zip(&reference.species)
+                    .map(|(a, b)| (a[0] - b[0]).abs() as f64)
+                    .sum::<f64>()
+                    / rsum.max(1e-12);
                 let var = format!("{}_n{n}", l.name());
                 let mut row = |m: &str, v: f64, u: &str| {
                     writeln!(csv, "settings,{scene},{var},{m},{v},{u}").unwrap();
@@ -82,9 +107,17 @@ fn main() {
                 row("fps", 1000.0 / med, "1/s");
                 row("residual_rel", r.div, "max div / max D");
                 if scene == "rayleigh_taylor" {
-                    row("mass_drift", (r.mass - r.mass0) / r.mass0, "relative to the start (closed box)");
+                    row(
+                        "mass_drift",
+                        (r.mass - r.mass0) / r.mass0,
+                        "relative to the start (closed box)",
+                    );
                 }
-                row("mass_vs_faithful", r.mass / reference.mass - 1.0, "total species mass, relative to faithful");
+                row(
+                    "mass_vs_faithful",
+                    r.mass / reference.mass - 1.0,
+                    "total species mass, relative to faithful",
+                );
                 row("error", err, "species L1 vs faithful");
                 println!("{scene:16} n{n:3} {:9} {med:6.3} ms (min {mn:.3}, max {mx:.3}) {:7.0} fps  div {:.2e}  mass vs faithful {:+.2e}  err vs faithful {err:.3e}", l.name(), 1000.0 / med, r.div, r.mass / reference.mass - 1.0);
             }

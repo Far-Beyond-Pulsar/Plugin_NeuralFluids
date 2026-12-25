@@ -18,12 +18,12 @@ mod density;
 pub mod feature;
 mod pass;
 pub mod presets;
-mod rng;
-pub mod sim;
 pub mod rays;
+mod rng;
 pub mod scene_rows;
 pub mod settings;
 pub mod shapes;
+pub mod sim;
 pub mod volume;
 pub mod weights;
 
@@ -151,24 +151,29 @@ pub const NEURAL_FLUIDS_VOLUME_ROWS: helio_core::BufferContract<NeuralFluidsVolu
 /// each simulated volume's solver ([`sim`]).
 pub const NEURAL_FLUIDS_OBSTACLE_ROWS: helio_core::BufferContract<
     helio_frame_api::collision::PlacedCollider,
-> =
-    helio_core::BufferContract::new(NEURAL_FLUIDS_OBSTACLES);
+> = helio_core::BufferContract::new(NEURAL_FLUIDS_OBSTACLES);
 
 pub(crate) const MARCH_SHADER: &str = include_str!("../shaders/neural_fluids_march.wgsl");
 #[cfg(test)]
 pub(crate) const MLP_SHADER: &str = include_str!("../shaders/neural_fluids_mlp.wgsl");
 
 /// The network's shader, included by the march.
-pub const MLP_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::wgsl_snippet!("//!use neural_fluids_mlp", "../shaders/neural_fluids_mlp.wgsl");
+pub const MLP_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use neural_fluids_mlp",
+    "../shaders/neural_fluids_mlp.wgsl"
+);
 
 /// The volume row's layout, included by both the march and the simulation.
-pub const VOLUME_ROW_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::wgsl_snippet!("//!use neural_fluids_volume_row", "../shaders/neural_fluids_volume_row.wgsl");
+pub const VOLUME_ROW_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use neural_fluids_volume_row",
+    "../shaders/neural_fluids_volume_row.wgsl"
+);
 
 /// The volumes' density in a shader, included by the march and the shadow.
-pub const DENSITY_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::wgsl_snippet!("//!use neural_fluids_density", "../shaders/neural_fluids_density.wgsl");
+pub const DENSITY_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use neural_fluids_density",
+    "../shaders/neural_fluids_density.wgsl"
+);
 
 #[cfg(test)]
 mod tests;

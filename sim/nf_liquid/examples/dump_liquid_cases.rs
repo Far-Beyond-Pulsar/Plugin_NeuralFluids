@@ -15,7 +15,13 @@ fn main() {
     let gpu = nf_core::Gpu::new().expect("no adapter");
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/dumps");
     std::fs::create_dir_all(&out).unwrap();
-    let configs: [(&str, f32); 5] = [("dam_column_box", 0.6667), ("dam_column_box", 1.0), ("pour_ball_tank", 1.0), ("water_honey_pour", 1.0), ("slosh_steps", 1.0)];
+    let configs: [(&str, f32); 5] = [
+        ("dam_column_box", 0.6667),
+        ("dam_column_box", 1.0),
+        ("pour_ball_tank", 1.0),
+        ("water_honey_pour", 1.0),
+        ("slosh_steps", 1.0),
+    ];
     let ncase = 30u32;
     let mut manifest = std::fs::File::create(out.join("MANIFEST_liquid.txt")).unwrap();
     writeln!(manifest, "{MANIFEST_HEADER}").unwrap();
@@ -25,7 +31,10 @@ fn main() {
         sc.sys.cfg.substeps = Substeps::Fixed(1);
         sc.info.dt = 1.0 / 240.0;
         let dims = sc.sys.cfg.dims;
-        assert!(dims.iter().all(|d| d % 8 == 0), "{name} dims {dims:?} not divisible by 8");
+        assert!(
+            dims.iter().all(|d| d % 8 == 0),
+            "{name} dims {dims:?} not divisible by 8"
+        );
         let steps = sc.info.frames * sc.info.steps_per_frame * 2;
         let at: Vec<u32> = (0..ncase).map(|i| 4 + (i * (steps - 4)) / ncase).collect();
         let n = (dims[0] * dims[1] * dims[2]) as usize;
@@ -36,19 +45,37 @@ fn main() {
         let mut worst_own = 0.0f64;
         for step in 1..=steps {
             let cap = at.contains(&step);
-            let q_pre: Vec<f32> = if cap { gpu.read(&sc.sys.g.q, n) } else { vec![] };
+            let q_pre: Vec<f32> = if cap {
+                gpu.read(&sc.sys.g.q, n)
+            } else {
+                vec![]
+            };
             sc.step();
             if !cap {
                 continue;
             }
             let g = &sc.sys.g;
             let lab: Vec<u32> = gpu.read(&g.label, n);
-            let (bx, by, bz): (Vec<f32>, Vec<f32>, Vec<f32>) = (gpu.read(&g.bx, fc[0]), gpu.read(&g.by, fc[1]), gpu.read(&g.bz, fc[2]));
-            let (mut u, mut v, mut w): (Vec<f32>, Vec<f32>, Vec<f32>) = (gpu.read(&g.u, fc[0]), gpu.read(&g.v, fc[1]), gpu.read(&g.w, fc[2]));
+            let (bx, by, bz): (Vec<f32>, Vec<f32>, Vec<f32>) = (
+                gpu.read(&g.bx, fc[0]),
+                gpu.read(&g.by, fc[1]),
+                gpu.read(&g.bz, fc[2]),
+            );
+            let (mut u, mut v, mut w): (Vec<f32>, Vec<f32>, Vec<f32>) = (
+                gpu.read(&g.u, fc[0]),
+                gpu.read(&g.v, fc[1]),
+                gpu.read(&g.w, fc[2]),
+            );
             let q: Vec<f32> = gpu.read(&g.q, n);
             let [nx, ny, nz] = dims.map(|d| d as usize);
             let qa = |x: isize, y: isize, z: isize| -> f32 {
-                if x < 0 || y < 0 || z < 0 || x >= nx as isize || y >= ny as isize || z >= nz as isize {
+                if x < 0
+                    || y < 0
+                    || z < 0
+                    || x >= nx as isize
+                    || y >= ny as isize
+                    || z >= nz as isize
+                {
                     0.0
                 } else {
                     q[x as usize + nx * (y as usize + ny * z as usize)]
@@ -59,7 +86,9 @@ fn main() {
                     for x in 0..=nx {
                         let f = x + (nx + 1) * (y + ny * z);
                         if bx[f] > 0.0 {
-                            u[f] -= bx[f] * (qa(x as isize, y as isize, z as isize) - qa(x as isize - 1, y as isize, z as isize));
+                            u[f] -= bx[f]
+                                * (qa(x as isize, y as isize, z as isize)
+                                    - qa(x as isize - 1, y as isize, z as isize));
                         }
                     }
                 }
@@ -69,7 +98,9 @@ fn main() {
                     for x in 0..nx {
                         let f = x + nx * (y + (ny + 1) * z);
                         if by[f] > 0.0 {
-                            v[f] -= by[f] * (qa(x as isize, y as isize, z as isize) - qa(x as isize, y as isize - 1, z as isize));
+                            v[f] -= by[f]
+                                * (qa(x as isize, y as isize, z as isize)
+                                    - qa(x as isize, y as isize - 1, z as isize));
                         }
                     }
                 }
@@ -79,7 +110,9 @@ fn main() {
                     for x in 0..nx {
                         let f = x + nx * (y + ny * z);
                         if bz[f] > 0.0 {
-                            w[f] -= bz[f] * (qa(x as isize, y as isize, z as isize) - qa(x as isize, y as isize, z as isize - 1));
+                            w[f] -= bz[f]
+                                * (qa(x as isize, y as isize, z as isize)
+                                    - qa(x as isize, y as isize, z as isize - 1));
                         }
                     }
                 }
@@ -92,7 +125,10 @@ fn main() {
             gpu.upload(&g2.v, &v);
             gpu.upload(&g2.w, &w);
             gpu.upload(&g2.q, &q_pre);
-            let file = format!("liq_{name}_{}x{}x{}_s{step}.nfpc", dims[0], dims[1], dims[2]);
+            let file = format!(
+                "liq_{name}_{}x{}x{}_s{step}.nfpc",
+                dims[0], dims[1], dims[2]
+            );
             dump_with_exact_ref(&gpu, &g2, &mut proj, &out.join(&file)).unwrap();
             let mut c = read_case_file(&out.join(&file)).unwrap();
             // the solver's own q against the recovered D
@@ -104,7 +140,12 @@ fn main() {
             };
             worst_own = worst_own.max(own);
             total += std::fs::metadata(out.join(&file)).unwrap().len();
-            writeln!(manifest, "{}", manifest_line(&file, "liquid", name, step as u64, sc.sys.time, &c)).unwrap();
+            writeln!(
+                manifest,
+                "{}",
+                manifest_line(&file, "liquid", name, step as u64, sc.sys.time, &c)
+            )
+            .unwrap();
         }
         println!("{name} {dims:?}: {ncase} cases, solver's own residual vs recovered D (worst) {worst_own:.2e}, total {:.1} MB", total as f64 / 1e6);
     }

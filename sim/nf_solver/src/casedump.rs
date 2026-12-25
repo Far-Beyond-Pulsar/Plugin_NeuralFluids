@@ -8,7 +8,12 @@ use nf_neural::case::Case;
 
 /// `g` holds label, beta, pre-projection velocity and the warm start in `g.q`. Computes D (and masks q), solves
 /// with `Exact` for `q_ref`, restores the warm start and writes the case. `proj` must be for `g.dims`.
-pub fn dump_with_exact_ref(gpu: &Gpu, g: &MacBuffers, proj: &mut Projection, path: &std::path::Path) -> std::io::Result<()> {
+pub fn dump_with_exact_ref(
+    gpu: &Gpu,
+    g: &MacBuffers,
+    proj: &mut Projection,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
     let n = g.n_cells();
     let mut enc = gpu.device.create_command_encoder(&Default::default());
     proj.encode_divergence(&mut enc, g);
@@ -42,7 +47,11 @@ pub fn case_stat(c: &Case) -> CaseStat {
     let n = c.n();
     let zf = |len: usize| vec![0.0f32; len];
     let (nx, ny, nz) = (c.dims[0], c.dims[1], c.dims[2]);
-    let (u, v, w) = (zf((nx + 1) * ny * nz), zf(nx * (ny + 1) * nz), zf(nx * ny * (nz + 1)));
+    let (u, v, w) = (
+        zf((nx + 1) * ny * nz),
+        zf(nx * (ny + 1) * nz),
+        zf(nx * ny * (nz + 1)),
+    );
     let dims = [nx as u32, ny as u32, nz as u32];
     let rel = |q: &[f32]| {
         let s = cpu_stats(dims, &c.label, [&c.bx, &c.by, &c.bz], [&u, &v, &w], q, &c.d);
@@ -72,7 +81,14 @@ pub fn case_stat(c: &Case) -> CaseStat {
     s
 }
 
-pub fn manifest_line(file: &str, source: &str, scene: &str, step: u64, time: f32, c: &Case) -> String {
+pub fn manifest_line(
+    file: &str,
+    source: &str,
+    scene: &str,
+    step: u64,
+    time: f32,
+    c: &Case,
+) -> String {
     let s = case_stat(c);
     format!(
         "{file}\t{source}\t{scene}\t{}x{}x{}\t{step}\t{time:.4}\t{}\t{}\t{}\t{:.4e}\t{:.3e}\t{:.3e}\t{:.1}",

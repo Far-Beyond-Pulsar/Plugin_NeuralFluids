@@ -2,9 +2,19 @@
 
 #[derive(Clone, Copy, Debug)]
 pub enum Shape {
-    Sphere { center: [f32; 3], radius: f32 },
-    Box { center: [f32; 3], half: [f32; 3] },
-    Capsule { a: [f32; 3], b: [f32; 3], radius: f32 },
+    Sphere {
+        center: [f32; 3],
+        radius: f32,
+    },
+    Box {
+        center: [f32; 3],
+        half: [f32; 3],
+    },
+    Capsule {
+        a: [f32; 3],
+        b: [f32; 3],
+        radius: f32,
+    },
 }
 
 /// Analytic SDF collider, rasterised each step (in the grid's metres, origin at the domain's low corner); the
@@ -22,14 +32,26 @@ pub struct Collider {
 
 impl Collider {
     pub fn fixed(shape: Shape) -> Self {
-        Collider { shape, velocity: [0.0; 3], angular_velocity: [0.0; 3], kinematic: false }
+        Collider {
+            shape,
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            kinematic: false,
+        }
     }
     pub fn moving(shape: Shape, velocity: [f32; 3]) -> Self {
-        Collider { shape, velocity, angular_velocity: [0.0; 3], kinematic: true }
+        Collider {
+            shape,
+            velocity,
+            angular_velocity: [0.0; 3],
+            kinematic: true,
+        }
     }
     pub fn translate(&mut self, d: [f32; 3]) {
         match &mut self.shape {
-            Shape::Sphere { center, .. } | Shape::Box { center, .. } => (0..3).for_each(|i| center[i] += d[i]),
+            Shape::Sphere { center, .. } | Shape::Box { center, .. } => {
+                (0..3).for_each(|i| center[i] += d[i])
+            }
             Shape::Capsule { a, b, .. } => (0..3).for_each(|i| {
                 a[i] += d[i];
                 b[i] += d[i]
@@ -51,7 +73,11 @@ impl Collider {
             c: v4(c),
             linear: v4(self.velocity),
             angular: v4(self.angular_velocity),
-            axes: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            axes: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
         }
     }
 }
@@ -79,7 +105,10 @@ pub struct ColliderRecord {
 impl ColliderRecord {
     /// Record 0 of a table: the collider count and the mask words per tile it needs (`coll_header`).
     pub fn header(count: u32) -> ColliderRecord {
-        ColliderRecord { a: [count as f32, count.div_ceil(32) as f32, 0.0, 0.0], ..Default::default() }
+        ColliderRecord {
+            a: [count as f32, count.div_ceil(32) as f32, 0.0, 0.0],
+            ..Default::default()
+        }
     }
 }
 
@@ -108,7 +137,12 @@ impl Emitter {
         [
             [kind, sp, self.fraction, self.rate],
             [c[0], c[1], c[2], r],
-            [h[0], h[1], h[2], if self.velocity.is_some() { 1.0 } else { 0.0 }],
+            [
+                h[0],
+                h[1],
+                h[2],
+                if self.velocity.is_some() { 1.0 } else { 0.0 },
+            ],
             [vel[0], vel[1], vel[2], 0.0],
         ]
     }
@@ -128,7 +162,14 @@ pub struct Species {
 }
 impl Species {
     pub fn new(name: &str, density: f32) -> Self {
-        Species { name: name.into(), density, viscosity: 0.0, extinction: 1.0, colour: [1.0; 3], dissipation: 0.0 }
+        Species {
+            name: name.into(),
+            density,
+            viscosity: 0.0,
+            extinction: 1.0,
+            colour: [1.0; 3],
+            dissipation: 0.0,
+        }
     }
 }
 
@@ -143,10 +184,16 @@ impl Boundaries {
         Self::default()
     }
     pub fn open_top() -> Self {
-        Boundaries { open_lo: [false; 3], open_hi: [false, true, false] }
+        Boundaries {
+            open_lo: [false; 3],
+            open_hi: [false, true, false],
+        }
     }
     pub fn all_open() -> Self {
-        Boundaries { open_lo: [true; 3], open_hi: [true; 3] }
+        Boundaries {
+            open_lo: [true; 3],
+            open_hi: [true; 3],
+        }
     }
     pub fn mask(&self) -> u32 {
         let mut m = 0;

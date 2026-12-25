@@ -84,9 +84,23 @@ struct Ten {
 }
 
 enum Op {
-    Conv { layer: usize, a: usize, b: Option<usize>, out: usize, act: bool, level: usize },
-    Pool { src: usize, dst: usize, level: usize },
-    Out { layer: usize, a: usize },
+    Conv {
+        layer: usize,
+        a: usize,
+        b: Option<usize>,
+        out: usize,
+        act: bool,
+        level: usize,
+    },
+    Pool {
+        src: usize,
+        dst: usize,
+        level: usize,
+    },
+    Out {
+        layer: usize,
+        a: usize,
+    },
 }
 
 fn plan(net: &Net) -> Result<(Vec<Ten>, Vec<Op>), NeuralError> {
@@ -102,13 +116,30 @@ fn plan(net: &Net) -> Result<(Vec<Ten>, Vec<Op>), NeuralError> {
     let mut skips = vec![];
     for l in 0..lv {
         if l > 0 {
-            tens.push(Ten { level: l, c4: tens[cur].c4 });
-            ops.push(Op::Pool { src: cur, dst: tens.len() - 1, level: l });
+            tens.push(Ten {
+                level: l,
+                c4: tens[cur].c4,
+            });
+            ops.push(Op::Pool {
+                src: cur,
+                dst: tens.len() - 1,
+                level: l,
+            });
             cur = tens.len() - 1;
         }
         for _ in 0..cfg.enc_convs[l] {
-            tens.push(Ten { level: l, c4: cfg.widths[l] / 4 });
-            ops.push(Op::Conv { layer, a: cur, b: None, out: tens.len() - 1, act: true, level: l });
+            tens.push(Ten {
+                level: l,
+                c4: cfg.widths[l] / 4,
+            });
+            ops.push(Op::Conv {
+                layer,
+                a: cur,
+                b: None,
+                out: tens.len() - 1,
+                act: true,
+                level: l,
+            });
             layer += 1;
             cur = tens.len() - 1;
         }
@@ -116,12 +147,29 @@ fn plan(net: &Net) -> Result<(Vec<Ten>, Vec<Op>), NeuralError> {
     }
     for l in (0..lv - 1).rev() {
         for k in 0..cfg.dec_convs[l] {
-            tens.push(Ten { level: l, c4: cfg.widths[l] / 4 });
+            tens.push(Ten {
+                level: l,
+                c4: cfg.widths[l] / 4,
+            });
             let out = tens.len() - 1;
             if k == 0 {
-                ops.push(Op::Conv { layer, a: skips[l], b: Some(cur), out, act: true, level: l });
+                ops.push(Op::Conv {
+                    layer,
+                    a: skips[l],
+                    b: Some(cur),
+                    out,
+                    act: true,
+                    level: l,
+                });
             } else {
-                ops.push(Op::Conv { layer, a: cur, b: None, out, act: true, level: l });
+                ops.push(Op::Conv {
+                    layer,
+                    a: cur,
+                    b: None,
+                    out,
+                    act: true,
+                    level: l,
+                });
             }
             layer += 1;
             cur = out;
@@ -198,7 +246,16 @@ struct StepSource {
 /// The kernels of `net` over `dims` cells (padded: `pdims`), in the order they run. `fuse0` puts the input assembly
 /// into the first convolution.
 #[allow(clippy::too_many_arguments)]
-fn step_sources(net: &Net, dims: [u32; 3], pdims: [u32; 3], tens_d: &[Ten], ops: &[Op], offs: &[(usize, usize)], wn: &[usize], fuse0: bool) -> Vec<StepSource> {
+fn step_sources(
+    net: &Net,
+    dims: [u32; 3],
+    pdims: [u32; 3],
+    tens_d: &[Ten],
+    ops: &[Op],
+    offs: &[(usize, usize)],
+    wn: &[usize],
+    fuse0: bool,
+) -> Vec<StepSource> {
     let g3 = |d: [u32; 3]| [d[0].div_ceil(8), d[1].div_ceil(4), d[2].div_ceil(4)];
     let mut steps = vec![];
     let n = dims[0] as u64 * dims[1] as u64 * dims[2] as u64;
@@ -210,20 +267,48 @@ fn step_sources(net: &Net, dims: [u32; 3], pdims: [u32; 3], tens_d: &[Ten], ops:
         flops: 0.0,
     });
     if !fuse0 {
-    steps.push(StepSource {
-        name: "input".into(),
-        src: gen_input(dims, pdims),
-        groups: g3(pdims),
-        bufs: vec![B::Label, B::Bx, B::By, B::Bz, B::D, B::Q, B::Stats, B::Tens(0)],
-        flops: 0.0,
-    });
+        steps.push(StepSource {
+            name: "input".into(),
+            src: gen_input(dims, pdims),
+            groups: g3(pdims),
+            bufs: vec![
+                B::Label,
+                B::Bx,
+                B::By,
+                B::Bz,
+                B::D,
+                B::Q,
+                B::Stats,
+                B::Tens(0),
+            ],
+            flops: 0.0,
+        });
     }
     for op in ops {
         match *op {
-            Op::Conv { layer, a, b, out, act, level } => {
+            Op::Conv {
+                layer,
+                a,
+                b,
+                out,
+                act,
+                level,
+            } => {
                 let l = &net.layers[layer];
                 let d = lvl(pdims, level);
-                let cg = ConvGen { wn: wn[layer], d, ca: tens_d[a].c4, cb: b.map(|b| tens_d[b].c4).unwrap_or(0), co: l.cout / 4, w_off: offs[layer].0, b_off: offs[layer].1, act, split: split_for(d, l.cout / 4), block: block_for(d, l.cout / 4), fused: None };
+                let cg = ConvGen {
+                    wn: wn[layer],
+                    d,
+                    ca: tens_d[a].c4,
+                    cb: b.map(|b| tens_d[b].c4).unwrap_or(0),
+                    co: l.cout / 4,
+                    w_off: offs[layer].0,
+                    b_off: offs[layer].1,
+                    act,
+                    split: split_for(d, l.cout / 4),
+                    block: block_for(d, l.cout / 4),
+                    fused: None,
+                };
                 let mut cg = cg;
                 if layer == 0 && fuse0 {
                     cg.fused = Some(dims);
@@ -232,9 +317,44 @@ fn step_sources(net: &Net, dims: [u32; 3], pdims: [u32; 3], tens_d: &[Ten], ops:
                 steps.push(StepSource {
                     name: nm.clone(),
                     src: gen_conv(&cg),
-                    groups: if cg.block != [1, 1, 1] { [d[0].div_ceil(8 * cg.block[0]), d[1].div_ceil(4 * cg.block[1]), d[2].div_ceil(4 * cg.block[2])] } else if cg.split { [d[0].div_ceil(8), d[1].div_ceil(4), d[2].div_ceil(4) * cg.co as u32] } else { g3(d) },
-                    bufs: if cg.fused.is_some() { vec![B::Weights(layer), B::Label, B::Bx, B::By, B::Bz, B::D, B::Q, B::Stats, B::Tens(out)] } else { vec![B::Weights(layer), B::Tens(a), b.map(B::Tens).unwrap_or(B::Skip), B::Tens(out)] },
-                    flops: 2.0 * (d[0] * d[1] * d[2]) as f64 * (27 * 4 * (cg.ca + cg.cb) * l.cout) as f64,
+                    groups: if cg.block != [1, 1, 1] {
+                        [
+                            d[0].div_ceil(8 * cg.block[0]),
+                            d[1].div_ceil(4 * cg.block[1]),
+                            d[2].div_ceil(4 * cg.block[2]),
+                        ]
+                    } else if cg.split {
+                        [
+                            d[0].div_ceil(8),
+                            d[1].div_ceil(4),
+                            d[2].div_ceil(4) * cg.co as u32,
+                        ]
+                    } else {
+                        g3(d)
+                    },
+                    bufs: if cg.fused.is_some() {
+                        vec![
+                            B::Weights(layer),
+                            B::Label,
+                            B::Bx,
+                            B::By,
+                            B::Bz,
+                            B::D,
+                            B::Q,
+                            B::Stats,
+                            B::Tens(out),
+                        ]
+                    } else {
+                        vec![
+                            B::Weights(layer),
+                            B::Tens(a),
+                            b.map(B::Tens).unwrap_or(B::Skip),
+                            B::Tens(out),
+                        ]
+                    },
+                    flops: 2.0
+                        * (d[0] * d[1] * d[2]) as f64
+                        * (27 * 4 * (cg.ca + cg.cb) * l.cout) as f64,
                 });
             }
             Op::Pool { src, dst, level } => {
@@ -251,7 +371,14 @@ fn step_sources(net: &Net, dims: [u32; 3], pdims: [u32; 3], tens_d: &[Ten], ops:
             Op::Out { layer, a } => {
                 steps.push(StepSource {
                     name: "out".into(),
-                    src: gen_out(dims, pdims, tens_d[a].c4, offs[layer].0, offs[layer].1, wn[layer]),
+                    src: gen_out(
+                        dims,
+                        pdims,
+                        tens_d[a].c4,
+                        offs[layer].0,
+                        offs[layer].1,
+                        wn[layer],
+                    ),
                     groups: g3(dims),
                     bufs: vec![B::Weights(layer), B::Tens(a), B::Label, B::Stats, B::Q],
                     flops: 0.0,
@@ -293,7 +420,10 @@ fn betas(x: i32, y: i32, z: i32, fl: bool) -> array<f32, 6> {
 "#;
 
 fn consts(d: [u32; 3]) -> String {
-    format!("const NX: i32 = {}; const NY: i32 = {}; const NZ: i32 = {};\n", d[0], d[1], d[2])
+    format!(
+        "const NX: i32 = {}; const NY: i32 = {}; const NZ: i32 = {};\n",
+        d[0], d[1], d[2]
+    )
 }
 
 fn gen_stats(d: [u32; 3]) -> String {
@@ -417,7 +547,13 @@ fn gen_conv(c: &ConvGen) -> String {
     let cin = 4 * (ca + cb);
     let split = c.split;
     let mut s = String::new();
-    let _ = writeln!(s, "{}const BNX: i32 = {}; const BNY: i32 = {};", consts(c.d), c.d[0] / 2, c.d[1] / 2);
+    let _ = writeln!(
+        s,
+        "{}const BNX: i32 = {}; const BNY: i32 = {};",
+        consts(c.d),
+        c.d[0] / 2,
+        c.d[1] / 2
+    );
     let zp = c.d[2].div_ceil(4) * 4;
     s.push_str(&wdecl(c.wn));
     s.push_str(
@@ -453,10 +589,20 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
         // ch = input channel index inside the concatenated tensor (c4 * 4 + k)
         let k = ch % 4;
         if split {
-            let _ = writeln!(s, "    a = fma(W[wb + {}u + o], vec4<f32>({name}.{}), a);", ch * co, VEC[k]);
+            let _ = writeln!(
+                s,
+                "    a = fma(W[wb + {}u + o], vec4<f32>({name}.{}), a);",
+                ch * co,
+                VEC[k]
+            );
         } else {
             for o in 0..co {
-                let _ = writeln!(s, "    a{o} = fma(W[wb + {}u], vec4<f32>({name}.{}), a{o});", ch * co + o, VEC[k]);
+                let _ = writeln!(
+                    s,
+                    "    a{o} = fma(W[wb + {}u], vec4<f32>({name}.{}), a{o});",
+                    ch * co + o,
+                    VEC[k]
+                );
             }
         }
     };
@@ -470,7 +616,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
         }
     }
     if cb > 0 {
-        let _ = writeln!(s, "    let cb = u32((xx >> 1u) + BNX * ((yy >> 1u) + BNY * (zz >> 1u))) * {cb}u;");
+        let _ = writeln!(
+            s,
+            "    let cb = u32((xx >> 1u) + BNX * ((yy >> 1u) + BNY * (zz >> 1u))) * {cb}u;"
+        );
         for c4 in 0..cb {
             let _ = writeln!(s, "    let xb{c4} = SB[cb + {c4}u];");
             for k in 0..4 {
@@ -482,7 +631,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     if split {
         let _ = writeln!(s, "  let oi = u32(x + NX * (y + NY * z)) * {co}u + o;");
         if c.act {
-            let _ = writeln!(s, "  DST[oi] = select(a, a * {SLOPE:?}, a < vec4<f32>(0.0));");
+            let _ = writeln!(
+                s,
+                "  DST[oi] = select(a, a * {SLOPE:?}, a < vec4<f32>(0.0));"
+            );
         } else {
             s.push_str("  DST[oi] = a;\n");
         }
@@ -490,7 +642,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
         let _ = writeln!(s, "  let oi = u32(x + NX * (y + NY * z)) * {co}u;");
         for o in 0..co {
             if c.act {
-                let _ = writeln!(s, "  DST[oi + {o}u] = select(a{o}, a{o} * {SLOPE:?}, a{o} < vec4<f32>(0.0));");
+                let _ = writeln!(
+                    s,
+                    "  DST[oi + {o}u] = select(a{o}, a{o} * {SLOPE:?}, a{o} < vec4<f32>(0.0));"
+                );
             } else {
                 let _ = writeln!(s, "  DST[oi + {o}u] = a{o};");
             }
@@ -508,7 +663,13 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
     let [bx, by, bz] = c.block;
     let nout = (bx * by * bz) as usize;
     let mut s = String::new();
-    let _ = writeln!(s, "{}const BNX: i32 = {}; const BNY: i32 = {};", consts(c.d), c.d[0] / 2, c.d[1] / 2);
+    let _ = writeln!(
+        s,
+        "{}const BNX: i32 = {}; const BNY: i32 = {};",
+        consts(c.d),
+        c.d[0] / 2,
+        c.d[1] / 2
+    );
     s.push_str(&wdecl(c.wn));
     if let Some(r) = c.fused {
         s.push_str(&gen_feat(r));
@@ -516,7 +677,10 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
         s.push_str("@group(0) @binding(1) var<storage, read> SA: array<vec4<f32>>;\n@group(0) @binding(2) var<storage, read> SB: array<vec4<f32>>;\n@group(0) @binding(3) var<storage, read_write> DST: array<vec4<f32>>;\n");
     }
     s.push_str("@compute @workgroup_size(8, 4, 4)\nfn main(@builtin(global_invocation_id) g: vec3<u32>) {\n");
-    let _ = writeln!(s, "  let x0 = i32(g.x) * {bx}; let y0 = i32(g.y) * {by}; let z0 = i32(g.z) * {bz};");
+    let _ = writeln!(
+        s,
+        "  let x0 = i32(g.x) * {bx}; let y0 = i32(g.y) * {by}; let z0 = i32(g.z) * {bz};"
+    );
     s.push_str("  if (x0 >= NX || y0 >= NY || z0 >= NZ) { return; }\n");
     for o in 0..nout {
         for oc in 0..co {
@@ -529,7 +693,12 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
             return;
         }
         let _ = writeln!(s, "  for (var c4 = 0u; c4 < {n4}u; c4 = c4 + 1u) {{");
-        let _ = writeln!(s, "    let wc = {}u + c4 * {}u;", c.w_off + base_ch * co, 4 * co);
+        let _ = writeln!(
+            s,
+            "    let wc = {}u + c4 * {}u;",
+            c.w_off + base_ch * co,
+            4 * co
+        );
         for p in 0..px * py * pz {
             let (qx, qy, qz) = (p % px, (p / px) % py, p / (px * py));
             // outputs that see this input position
@@ -537,9 +706,16 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
             for oz in 0..bz as usize {
                 for oy in 0..by as usize {
                     for ox in 0..bx as usize {
-                        let (tx, ty, tz) = (qx as i32 - ox as i32, qy as i32 - oy as i32, qz as i32 - oz as i32);
+                        let (tx, ty, tz) = (
+                            qx as i32 - ox as i32,
+                            qy as i32 - oy as i32,
+                            qz as i32 - oz as i32,
+                        );
                         if (0..3).contains(&tx) && (0..3).contains(&ty) && (0..3).contains(&tz) {
-                            users.push((ox + bx as usize * (oy + by as usize * oz), (tz * 9 + ty * 3 + tx) as usize));
+                            users.push((
+                                ox + bx as usize * (oy + by as usize * oz),
+                                (tz * 9 + ty * 3 + tx) as usize,
+                            ));
                         }
                     }
                 }
@@ -547,8 +723,17 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
             if users.is_empty() {
                 continue;
             }
-            let _ = writeln!(s, "    {{ let xx = x0 + {} ; let yy = y0 + {}; let zz = z0 + {};", qx as i32 - 1, qy as i32 - 1, qz as i32 - 1);
-            let _ = writeln!(s, "      let inb = xx >= 0 && yy >= 0 && zz >= 0 && xx < NX && yy < NY && zz < NZ;");
+            let _ = writeln!(
+                s,
+                "    {{ let xx = x0 + {} ; let yy = y0 + {}; let zz = z0 + {};",
+                qx as i32 - 1,
+                qy as i32 - 1,
+                qz as i32 - 1
+            );
+            let _ = writeln!(
+                s,
+                "      let inb = xx >= 0 && yy >= 0 && zz >= 0 && xx < NX && yy < NY && zz < NZ;"
+            );
             if coarse {
                 let _ = writeln!(s, "      let ci = (u32(max(xx, 0) >> 1u) + u32(BNX) * (u32(max(yy, 0) >> 1u) + u32(BNY) * u32(max(zz, 0) >> 1u))) * {n4}u + c4;");
             } else {
@@ -562,7 +747,12 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
             for (o, tap) in users {
                 for k in 0..4 {
                     for oc in 0..co {
-                        let _ = writeln!(s, "      a{oc}_{o} = fma(W[wc + {}u], vec4<f32>(v.{}), a{oc}_{o});", (tap * cin + k) * co + oc, VEC[k]);
+                        let _ = writeln!(
+                            s,
+                            "      a{oc}_{o} = fma(W[wc + {}u], vec4<f32>(v.{}), a{oc}_{o});",
+                            (tap * cin + k) * co + oc,
+                            VEC[k]
+                        );
                     }
                 }
             }
@@ -576,7 +766,10 @@ fn gen_conv_blocked(c: &ConvGen) -> String {
         for oy in 0..by {
             for ox in 0..bx {
                 let o = (ox + bx * (oy + by * oz)) as usize;
-                let _ = writeln!(s, "  {{ let x = x0 + {ox}; let y = y0 + {oy}; let z = z0 + {oz};");
+                let _ = writeln!(
+                    s,
+                    "  {{ let x = x0 + {ox}; let y = y0 + {oy}; let z = z0 + {oz};"
+                );
                 let _ = writeln!(s, "    if (x < NX && y < NY && z < NZ) {{ let oi = u32(x + NX * (y + NY * z)) * {co}u;");
                 for oc in 0..co {
                     if c.act {
@@ -653,7 +846,11 @@ impl GpuNet {
         let net = Net::from_bytes(bytes)?;
         GpuNet::new(gpu, &net, dims).map_err(|e| format!("{e:?}"))
     }
-    pub fn from_path(gpu: &Arc<Gpu>, path: &std::path::Path, dims: [u32; 3]) -> Result<GpuNet, String> {
+    pub fn from_path(
+        gpu: &Arc<Gpu>,
+        path: &std::path::Path,
+        dims: [u32; 3],
+    ) -> Result<GpuNet, String> {
         GpuNet::new(gpu, &Net::load(path)?, dims).map_err(|e| format!("{e:?}"))
     }
     /// The embedded budget network (`weights/pressure.nfw`).
@@ -668,7 +865,12 @@ impl GpuNet {
         Self::with_variant(gpu, net, dims, Variant::current())
     }
 
-    pub fn with_variant(gpu: &Arc<Gpu>, net: &Net, dims: [u32; 3], _v: Variant) -> Result<GpuNet, NeuralError> {
+    pub fn with_variant(
+        gpu: &Arc<Gpu>,
+        net: &Net,
+        dims: [u32; 3],
+        _v: Variant,
+    ) -> Result<GpuNet, NeuralError> {
         let (tens_d, ops) = plan(net)?;
         let lv = net.cfg.levels();
         let m = 1u32 << (lv - 1);
@@ -681,7 +883,9 @@ impl GpuNet {
                 let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("neural w{i}")),
                     size: ((b - a) * 16) as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
                 gpu.upload(&buf, &wv[a..b]);
@@ -695,28 +899,56 @@ impl GpuNet {
             .enumerate()
             .map(|(i, t)| {
                 let d = lvl(pdims, t.level);
-                gpu.storage(&format!("neural t{i}"), (d[0] * d[1] * d[2]) as u64 * t.c4 as u64 * 16)
+                gpu.storage(
+                    &format!("neural t{i}"),
+                    (d[0] * d[1] * d[2]) as u64 * t.c4 as u64 * 16,
+                )
             })
             .collect();
         let pipe = |name: &str, src: String| -> ComputePipeline {
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(src.into()) });
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let module = gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(name),
+                    source: wgpu::ShaderSource::Wgsl(src.into()),
+                });
+            gpu.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
         };
         let first_co = net.layers[0].cout / 4;
-        let fuse0 = block_for(pdims, first_co) != [1, 1, 1] && std::env::var("NF_FUSE").map(|v| v == "1").unwrap_or(false);
+        let fuse0 = block_for(pdims, first_co) != [1, 1, 1]
+            && std::env::var("NF_FUSE").map(|v| v == "1").unwrap_or(false);
         let steps: Vec<Step> = step_sources(net, dims, pdims, &tens_d, &ops, &offs, &wn, fuse0)
             .into_iter()
-            .map(|s| Step { pipe: pipe(&s.name, s.src), name: s.name, groups: s.groups, bufs: s.bufs, bind: None, flops: s.flops })
+            .map(|s| Step {
+                pipe: pipe(&s.name, s.src),
+                name: s.name,
+                groups: s.groups,
+                bufs: s.bufs,
+                bind: None,
+                flops: s.flops,
+            })
             .collect();
         let macs_per_cell = nf_neural::net::macs_per_cell(&net.cfg);
-        Ok(GpuNet { gpu: gpu.clone(), dims, pdims, lw, stats, tens, steps, bound: None, macs_per_cell, timer: None })
+        Ok(GpuNet {
+            gpu: gpu.clone(),
+            dims,
+            pdims,
+            lw,
+            stats,
+            tens,
+            steps,
+            bound: None,
+            macs_per_cell,
+            timer: None,
+        })
     }
 
     pub fn dims(&self) -> [u32; 3] {
@@ -742,21 +974,40 @@ impl GpuNet {
                 .iter()
                 .enumerate()
                 .filter(|(_, b)| !matches!(b, B::Skip))
-                .map(|(i, b)| (i as u32, match b {
-                    B::Skip => unreachable!(),
-                    B::Weights(i) => &self.lw[*i],
-                    B::Stats => &self.stats,
-                    B::Tens(i) => &self.tens[*i],
-                    B::Label => &g.label,
-                    B::Bx => &g.bx,
-                    B::By => &g.by,
-                    B::Bz => &g.bz,
-                    B::D => &g.d,
-                    B::Q => &g.q,
-                }))
+                .map(|(i, b)| {
+                    (
+                        i as u32,
+                        match b {
+                            B::Skip => unreachable!(),
+                            B::Weights(i) => &self.lw[*i],
+                            B::Stats => &self.stats,
+                            B::Tens(i) => &self.tens[*i],
+                            B::Label => &g.label,
+                            B::Bx => &g.bx,
+                            B::By => &g.by,
+                            B::Bz => &g.bz,
+                            B::D => &g.d,
+                            B::Q => &g.q,
+                        },
+                    )
+                })
                 .collect();
-            let entries: Vec<wgpu::BindGroupEntry> = slots.iter().map(|(i, b)| wgpu::BindGroupEntry { binding: *i, resource: b.as_entire_binding() }).collect();
-            s.bind = Some(self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(&s.name), layout: &s.pipe.get_bind_group_layout(0), entries: &entries }));
+            let entries: Vec<wgpu::BindGroupEntry> = slots
+                .iter()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: *i,
+                    resource: b.as_entire_binding(),
+                })
+                .collect();
+            s.bind = Some(
+                self.gpu
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(&s.name),
+                        layout: &s.pipe.get_bind_group_layout(0),
+                        entries: &entries,
+                    }),
+            );
         }
         self.bound = Some((g.label.clone(), g.q.clone(), g.d.clone()));
     }
@@ -777,7 +1028,10 @@ impl GpuNet {
             timer.mark(&mut enc);
             for s in &self.steps {
                 {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(&s.name), timestamp_writes: None });
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some(&s.name),
+                        timestamp_writes: None,
+                    });
                     pass.set_pipeline(&s.pipe);
                     pass.set_bind_group(0, s.bind.as_ref().unwrap(), &[]);
                     pass.dispatch_workgroups(s.groups[0], s.groups[1], s.groups[2]);
@@ -793,7 +1047,11 @@ impl GpuNet {
         for (i, s) in self.steps.iter().enumerate() {
             let mut v: Vec<f64> = runs.iter().filter_map(|r| r.get(i).copied()).collect();
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let ms = if std::env::var_os("NF_PROFILE_MEDIAN").is_some() { v.get(v.len() / 2).copied().unwrap_or(f64::NAN) } else { v.first().copied().unwrap_or(f64::NAN) };
+            let ms = if std::env::var_os("NF_PROFILE_MEDIAN").is_some() {
+                v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
+            } else {
+                v.first().copied().unwrap_or(f64::NAN)
+            };
             out.push((s.name.clone(), ms, s.flops));
         }
         out
@@ -804,7 +1062,10 @@ impl NeuralPass for GpuNet {
     fn encode(&mut self, enc: &mut CommandEncoder, g: &MacBuffers) {
         self.bind(g);
         enc.clear_buffer(&self.stats, 0, None);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("neural"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("neural"),
+            timestamp_writes: None,
+        });
         for s in &self.steps {
             pass.set_pipeline(&s.pipe);
             pass.set_bind_group(0, s.bind.as_ref().unwrap(), &[]);
@@ -842,7 +1103,10 @@ impl GpuNet {
 /// Split the output vec4s over threads when the level has few cells (latency bound otherwise).
 fn split_for(d: [u32; 3], co: usize) -> bool {
     let cells = d[0] * d[1] * d[2];
-    let thr: u32 = std::env::var("NF_SPLIT_CELLS").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 17);
+    let thr: u32 = std::env::var("NF_SPLIT_CELLS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1 << 17);
     co > 1 && cells <= thr
 }
 
@@ -850,9 +1114,21 @@ fn split_for(d: [u32; 3], co: usize) -> bool {
 /// `NF_BLOCK` = "x,y,z" block (default 2,2,2).
 fn block_for(d: [u32; 3], co: usize) -> [u32; 3] {
     let cells = d[0] * d[1] * d[2];
-    let thr: u32 = std::env::var("NF_BLOCK_CELLS").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 18);
-    let b: Vec<u32> = std::env::var("NF_BLOCK").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![2, 2, 1]);
-    if cells >= thr && b.len() == 3 && d[0] % b[0] == 0 && d[1] % b[1] == 0 && d[2] % b[2] == 0 && co * (b[0] * b[1] * b[2]) as usize <= 8 {
+    let thr: u32 = std::env::var("NF_BLOCK_CELLS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1 << 18);
+    let b: Vec<u32> = std::env::var("NF_BLOCK")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_else(|| vec![2, 2, 1]);
+    if cells >= thr
+        && b.len() == 3
+        && d[0] % b[0] == 0
+        && d[1] % b[1] == 0
+        && d[2] % b[2] == 0
+        && co * (b[0] * b[1] * b[2]) as usize <= 8
+    {
         [b[0], b[1], b[2]]
     } else {
         [1, 1, 1]
@@ -915,10 +1191,14 @@ mod shader_tests {
     use super::*;
 
     fn validate(name: &str, src: &str) {
-        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let module = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 
     /// Every kernel generated for both shipped networks: levels small enough to split per output, levels large
@@ -939,7 +1219,10 @@ mod shader_tests {
                 }
                 for fuse0 in fuses {
                     for step in step_sources(&net, dims, pdims, &tens, &ops, &offs, &wn, fuse0) {
-                        validate(&format!("{} at {dims:?}, fused {fuse0}", step.name), &step.src);
+                        validate(
+                            &format!("{} at {dims:?}, fused {fuse0}", step.name),
+                            &step.src,
+                        );
                     }
                 }
             }

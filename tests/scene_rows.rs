@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue};
 use helio_core::ENTITY_GENERATIONS_KEY;
-use helio_frame_api::collision::{self, effects, shape, CollisionSourceRow};
+use helio_frame_api::collision::{self, CollisionSourceRow, effects, shape};
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
 };
 use neural_fluids_component::FluidVolumeComponent;
-use physics_plugin::collision_source::{write_velocities, ColliderSourceRow};
 use physics_plugin::ColliderComponent;
+use physics_plugin::collision_source::{ColliderSourceRow, write_velocities};
 use pulsar_scenedb::{Entity, SceneDb};
 
 type ObstacleRow = collision::PlacedCollider;
@@ -190,7 +190,10 @@ fn colliders_flagged_for_fluids_become_placed_obstacles() {
     assert_eq!(placed.linear_velocity, [0.0; 4], "a collider no body moves");
     // The owner's origin plus the offset is the shape's centre.
     assert!(near(placed.local([4.0, 2.0, -2.0]), [0.0; 3]), "{placed:?}");
-    assert!(near(placed.centre[..3].try_into().unwrap(), [4.0, 2.0, -2.0]));
+    assert!(near(
+        placed.centre[..3].try_into().unwrap(),
+        [4.0, 2.0, -2.0]
+    ));
     // A point above the box's top is outside it on Y.
     assert!(placed.local([4.0, 3.5, -2.0])[1] > 1.0);
     assert!(
@@ -199,11 +202,22 @@ fn colliders_flagged_for_fluids_become_placed_obstacles() {
     );
 
     // A moving body's collider: physics writes its velocities into the row.
-    write_velocities(&scene.world, &[(wall_box, [1.0, 0.0, -2.0], [0.0, 0.5, 0.0])]);
-    scene.world.get_mut::<Transform>(wall).unwrap().get_mut().position = [4.0, 1.0, 8.0];
+    write_velocities(
+        &scene.world,
+        &[(wall_box, [1.0, 0.0, -2.0], [0.0, 0.5, 0.0])],
+    );
+    scene
+        .world
+        .get_mut::<Transform>(wall)
+        .unwrap()
+        .get_mut()
+        .position = [4.0, 1.0, 8.0];
     let out = join.run(&mut scene);
     let rows: Vec<ObstacleRow> = join.read(&out, OBSTACLES);
-    assert!(near(rows[0].local([4.0, 2.0, 8.0]), [0.0; 3]), "follows its owner");
+    assert!(
+        near(rows[0].local([4.0, 2.0, 8.0]), [0.0; 3]),
+        "follows its owner"
+    );
     assert_eq!(rows[0].linear_velocity, [1.0, 0.0, -2.0, 0.0]);
     assert_eq!(rows[0].angular_velocity, [0.0, 0.5, 0.0, 0.0]);
 
@@ -243,7 +257,10 @@ fn colliders_flagged_for_fluids_become_placed_obstacles() {
     assert_eq!(volumes[0].enabled, 1);
     // The simulation's authoring rides the row through the join.
     assert_eq!(volumes[0].sim, volume.sim_row());
-    assert!(volumes[0].extent[0] > 0.0, "the join placed the box's half extents");
+    assert!(
+        volumes[0].extent[0] > 0.0,
+        "the join placed the box's half extents"
+    );
 }
 
 /// The effects mask decides: a source meant only for another effect places

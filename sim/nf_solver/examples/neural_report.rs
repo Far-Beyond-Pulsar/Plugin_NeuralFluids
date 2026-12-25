@@ -41,13 +41,26 @@ fn normalise_closed(path: &std::path::Path) -> Vec<Vec<String>> {
             let family = head[0];
             let net = head[head.len() - 1];
             let mid = head[1..head.len() - 1].join(",");
-            let k = ["Jacobi {", "Rbgs {", "Multigrid {", "Neural {", "Exact"].iter().filter_map(|p| mid.find(p)).min().unwrap();
-            let (label, kind) = (mid[..k].trim_end_matches(',').to_string(), mid[k..].to_string());
+            let k = ["Jacobi {", "Rbgs {", "Multigrid {", "Neural {", "Exact"]
+                .iter()
+                .filter_map(|p| mid.find(p))
+                .min()
+                .unwrap();
+            let (label, kind) = (
+                mid[..k].trim_end_matches(',').to_string(),
+                mid[k..].to_string(),
+            );
             let mut v = vec![family.to_string(), label, kind, net.to_string()];
             v.extend(tail.iter().map(|s| s.to_string()));
             v
         };
-        let q = |s: &str| if s.contains(',') { format!("\"{s}\"") } else { s.to_string() };
+        let q = |s: &str| {
+            if s.contains(',') {
+                format!("\"{s}\"")
+            } else {
+                s.to_string()
+            }
+        };
         fixed.push_str(&f.iter().map(|s| q(s)).collect::<Vec<_>>().join(","));
         fixed.push('\n');
         rows.push(f);
@@ -61,7 +74,9 @@ fn tier_of(grid: &str) -> String {
 }
 
 fn cells_of(grid: &str) -> usize {
-    grid.split('x').filter_map(|v| v.parse::<usize>().ok()).product()
+    grid.split('x')
+        .filter_map(|v| v.parse::<usize>().ok())
+        .product()
 }
 
 fn fnum(s: &str) -> f64 {
@@ -69,7 +84,11 @@ fn fnum(s: &str) -> f64 {
 }
 
 fn geomean(v: &[f64]) -> f64 {
-    let v: Vec<f64> = v.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
+    let v: Vec<f64> = v
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite() && *x > 0.0)
+        .collect();
     (v.iter().map(|x| x.ln()).sum::<f64>() / v.len().max(1) as f64).exp()
 }
 
@@ -81,9 +100,20 @@ fn main() {
     // columns: 0 family 1 label 2 kind 3 net 4 grid 5 scene 6 steps 7 samples 8 n_runs 9 ms_median 10 ms_min 11 ms_max 12 overhead 13 solve 14 div_med 15 div_p95 16 div_max 17 l2_med 18 l2_p95 19 l2_max 20 maxres_med 21 util_before 22 busy ...
     let mut by_scene: BTreeMap<(String, String), Vec<&Vec<String>>> = BTreeMap::new();
     for r in &rows {
-        by_scene.entry((tier_of(&r[4]), format!("{} {}", r[5], r[4]))).or_default().push(r);
+        by_scene
+            .entry((tier_of(&r[4]), format!("{} {}", r[5], r[4])))
+            .or_default()
+            .push(r);
     }
-    let fams = ["jacobi", "rbgs", "mg22", "mg11", "neural", "neural_large", "neural_mg"];
+    let fams = [
+        "jacobi",
+        "rbgs",
+        "mg22",
+        "mg11",
+        "neural",
+        "neural_large",
+        "neural_mg",
+    ];
     let budgets = |grid: &str| -> Vec<f64> {
         match cells_of(grid) {
             c if c >= 2_000_000 => vec![0.25, 0.5, 1.0, 2.0],
@@ -101,7 +131,15 @@ fn main() {
         let bud = budgets(grid);
         let _ = writeln!(md, "\n## Closed loop, {grid}: best configuration per family within a projection-time budget\n");
         let _ = writeln!(md, "Time = whole projection stage (divergence + solve + gradient), GPU timestamps, best of 3 blocks of 60 runs. Metric = `max|div| / max|D|` after projection (median over 10 samples of a 100-step run), geometric mean over the scenes listed below; `res` = L2 relative residual.\n");
-        let _ = writeln!(md, "Scenes: {}\n", scenes.iter().map(|s| s.1.clone()).collect::<Vec<_>>().join(", "));
+        let _ = writeln!(
+            md,
+            "Scenes: {}\n",
+            scenes
+                .iter()
+                .map(|s| s.1.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         let mut hdr = String::from("| family |");
         let mut sep = String::from("|---|");
         for b in &bud {
@@ -145,7 +183,10 @@ fn main() {
             let _ = writeln!(md, "{line}");
         }
         // full per-config table (geometric means over scenes)
-        let _ = writeln!(md, "\n### All configurations, {grid} (geometric mean over scenes)\n");
+        let _ = writeln!(
+            md,
+            "\n### All configurations, {grid} (geometric mean over scenes)\n"
+        );
         let _ = writeln!(md, "| config | ms (median) | solve ms | div/maxD median | div/maxD p95 | L2 res median | busy runs |\n|---|---|---|---|---|---|---|");
         let mut labs: Vec<(String, String)> = vec![];
         for r in &rows {
@@ -154,15 +195,30 @@ fn main() {
             }
         }
         for (fam, lab) in labs {
-            let sel: Vec<&Vec<String>> = rows.iter().filter(|r| tier_of(&r[4]) == *grid && r[1] == lab).collect();
+            let sel: Vec<&Vec<String>> = rows
+                .iter()
+                .filter(|r| tier_of(&r[4]) == *grid && r[1] == lab)
+                .collect();
             let g = |c: usize| geomean(&sel.iter().map(|r| fnum(&r[c])).collect::<Vec<_>>());
             let busy = sel.iter().filter(|r| r[22] == "1").count();
-            let _ = writeln!(md, "| {fam}: {lab} | {:.3} | {:.3} | {:.2e} | {:.2e} | {:.2e} | {busy}/{} |", g(9), g(13).max(0.0), g(14), g(15), g(17), sel.len());
+            let _ = writeln!(
+                md,
+                "| {fam}: {lab} | {:.3} | {:.3} | {:.2e} | {:.2e} | {:.2e} | {busy}/{} |",
+                g(9),
+                g(13).max(0.0),
+                g(14),
+                g(15),
+                g(17),
+                sel.len()
+            );
         }
     }
     // ---------------- dump cases
     if let Ok(txt) = std::fs::read_to_string(dir.join("dump_cases.csv")) {
-        let _ = writeln!(md, "\n## Stored cases (one projection from the stored warm start)\n");
+        let _ = writeln!(
+            md,
+            "\n## Stored cases (one projection from the stored warm start)\n"
+        );
         let mut rows: Vec<Vec<String>> = vec![];
         for (i, l) in txt.lines().enumerate() {
             if i > 0 {
@@ -180,16 +236,31 @@ fn main() {
         for g in groups {
             let sel: Vec<&Vec<String>> = rows.iter().filter(|r| r[0] == g).collect();
             let cells = fnum(&sel[0][4]);
-            let _ = writeln!(md, "\n### {g} ({} cases, mean {:.0} cells)\n", sel[0][3], cells);
+            let _ = writeln!(
+                md,
+                "\n### {g} ({} cases, mean {:.0} cells)\n",
+                sel[0][3], cells
+            );
             let _ = writeln!(md, "| config | ms | L2 residual median | L2 residual p95 | q error median |\n|---|---|---|---|---|");
             for r in sel {
-                let _ = writeln!(md, "| {} | {:.3} | {} | {} | {} |", r[2], fnum(&r[5]), r[8], r[10], r[11]);
+                let _ = writeln!(
+                    md,
+                    "| {} | {:.3} | {} | {} | {} |",
+                    r[2],
+                    fnum(&r[5]),
+                    r[8],
+                    r[10],
+                    r[11]
+                );
             }
         }
     }
     // ---------------- step cost
     if let Ok(txt) = std::fs::read_to_string(dir.join("step_cost.csv")) {
-        let _ = writeln!(md, "\n## Whole-step cost (smoke plume, one sub-step, pipelined fps)\n");
+        let _ = writeln!(
+            md,
+            "\n## Whole-step cost (smoke plume, one sub-step, pipelined fps)\n"
+        );
         let mut kinds: Vec<String> = vec![];
         let mut table: BTreeMap<(String, String), (f64, f64)> = BTreeMap::new();
         let mut grids: Vec<String> = vec![];
@@ -215,7 +286,11 @@ fn main() {
             for g in &grids {
                 match table.get(&(k.clone(), g.clone())) {
                     Some((m, p)) => {
-                        let _ = write!(line, " {m:.2} ms synced / {p:.2} ms pipelined ({:.0} fps) |", 1000.0 / p);
+                        let _ = write!(
+                            line,
+                            " {m:.2} ms synced / {p:.2} ms pipelined ({:.0} fps) |",
+                            1000.0 / p
+                        );
                     }
                     None => line.push_str(" - |"),
                 }

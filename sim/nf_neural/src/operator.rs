@@ -62,12 +62,42 @@ impl Level {
                     let mut g = 0.0f32;
                     // (face coefficient, neighbour cell index or None for outside, slot, axis)
                     let nbs: [(f32, Option<usize>, usize, u8); 6] = [
-                        (c.bx[ui(d, x, y, z)], (x > 0).then(|| i - 1), ui(d, x, y, z), 0),
-                        (c.bx[ui(d, x + 1, y, z)], (x + 1 < nx).then(|| i + 1), ui(d, x + 1, y, z), 0),
-                        (c.by[vi(d, x, y, z)], (y > 0).then(|| i - nx), vi(d, x, y, z), 1),
-                        (c.by[vi(d, x, y + 1, z)], (y + 1 < ny).then(|| i + nx), vi(d, x, y + 1, z), 1),
-                        (c.bz[wi(d, x, y, z)], (z > 0).then(|| i - nx * ny), wi(d, x, y, z), 2),
-                        (c.bz[wi(d, x, y, z + 1)], (z + 1 < nz).then(|| i + nx * ny), wi(d, x, y, z + 1), 2),
+                        (
+                            c.bx[ui(d, x, y, z)],
+                            (x > 0).then(|| i - 1),
+                            ui(d, x, y, z),
+                            0,
+                        ),
+                        (
+                            c.bx[ui(d, x + 1, y, z)],
+                            (x + 1 < nx).then(|| i + 1),
+                            ui(d, x + 1, y, z),
+                            0,
+                        ),
+                        (
+                            c.by[vi(d, x, y, z)],
+                            (y > 0).then(|| i - nx),
+                            vi(d, x, y, z),
+                            1,
+                        ),
+                        (
+                            c.by[vi(d, x, y + 1, z)],
+                            (y + 1 < ny).then(|| i + nx),
+                            vi(d, x, y + 1, z),
+                            1,
+                        ),
+                        (
+                            c.bz[wi(d, x, y, z)],
+                            (z > 0).then(|| i - nx * ny),
+                            wi(d, x, y, z),
+                            2,
+                        ),
+                        (
+                            c.bz[wi(d, x, y, z + 1)],
+                            (z + 1 < nz).then(|| i + nx * ny),
+                            wi(d, x, y, z + 1),
+                            2,
+                        ),
                     ];
                     for (b, nb, slot, axis) in nbs {
                         if b <= 0.0 {
@@ -162,7 +192,9 @@ impl Level {
             }
         };
         if self.n() >= PAR_MIN {
-            out.par_chunks_mut(plane).enumerate().for_each(|(z, o)| f(z, o));
+            out.par_chunks_mut(plane)
+                .enumerate()
+                .for_each(|(z, o)| f(z, o));
         } else {
             out.chunks_mut(plane).enumerate().for_each(|(z, o)| f(z, o));
         }
@@ -209,7 +241,11 @@ impl Level {
     pub fn residual(&self, q: &[f32], rhs: &[f32], out: &mut [f32]) {
         self.apply(q, out);
         for i in 0..out.len() {
-            out[i] = if self.active[i] != 0 { rhs[i] - out[i] } else { 0.0 };
+            out[i] = if self.active[i] != 0 {
+                rhs[i] - out[i]
+            } else {
+                0.0
+            };
         }
     }
 
@@ -600,7 +636,11 @@ impl Operator {
             Precond::Jacobi => {
                 let l = self.fine();
                 for i in 0..r.len() {
-                    z[i] = if l.active[i] != 0 && l.diag[i] > 0.0 { r[i] / l.diag[i] } else { 0.0 };
+                    z[i] = if l.active[i] != 0 && l.diag[i] > 0.0 {
+                        r[i] / l.diag[i]
+                    } else {
+                        0.0
+                    };
                 }
             }
             Precond::Multigrid => {
@@ -614,7 +654,14 @@ impl Operator {
     /// Preconditioned CG to `|r| <= tol |D|`, in f64 vectors (the f32 operator coefficients are
     /// exact in f64; the preconditioner runs in f32). `D` is made compatible on floating components.
     /// The reported residual is evaluated in f64 on the f32-rounded solution that is returned.
-    pub fn cg(&self, d: &[f32], x0: Option<&[f32]>, tol: f64, max_iter: usize, pc: Precond) -> CgResult {
+    pub fn cg(
+        &self,
+        d: &[f32],
+        x0: Option<&[f32]>,
+        tol: f64,
+        max_iter: usize,
+        pc: Precond,
+    ) -> CgResult {
         let n = d.len();
         let fine = self.fine();
         let mut rhs32 = d.to_vec();
@@ -627,18 +674,30 @@ impl Operator {
         let rhs: Vec<f64> = rhs32.iter().map(|&v| v as f64).collect();
         let nrhs = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
         let mut x: Vec<f64> = match x0 {
-            Some(v) => v.iter().enumerate().map(|(i, &a)| if fine.active[i] != 0 { a as f64 } else { 0.0 }).collect(),
+            Some(v) => v
+                .iter()
+                .enumerate()
+                .map(|(i, &a)| if fine.active[i] != 0 { a as f64 } else { 0.0 })
+                .collect(),
             None => vec![0.0; n],
         };
         if nrhs == 0.0 {
-            return CgResult { x: vec![0.0; n], iters: 0, rel_res: 0.0 };
+            return CgResult {
+                x: vec![0.0; n],
+                iters: 0,
+                rel_res: 0.0,
+            };
         }
         let dot64 = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
         let mut r = vec![0.0f64; n];
         let mut ap = vec![0.0f64; n];
         fine.apply64(&x, &mut ap);
         for i in 0..n {
-            r[i] = if fine.active[i] != 0 { rhs[i] - ap[i] } else { 0.0 };
+            r[i] = if fine.active[i] != 0 {
+                rhs[i] - ap[i]
+            } else {
+                0.0
+            };
         }
         let mut z32 = vec![0.0f32; n];
         let mut r32 = vec![0.0f32; n];
@@ -685,7 +744,11 @@ impl Operator {
                 s += (rhs[i] - ap[i]).powi(2);
             }
         }
-        CgResult { x: x32, iters, rel_res: s.sqrt() / nrhs }
+        CgResult {
+            x: x32,
+            iters,
+            rel_res: s.sqrt() / nrhs,
+        }
     }
 }
 
@@ -720,12 +783,48 @@ pub fn projected_divergence(c: &Case, u: &[f32], v: &[f32], w: &[f32], q: &[f32]
                     let nv = if b > 0.0 { val + b * (hi - lo) } else { val };
                     s += sign * nv;
                 };
-                face(u[ui(d, x + 1, y, z)], c.bx[ui(d, x + 1, y, z)], qq(xi + 1, yi, zi), qq(xi, yi, zi), 1.0);
-                face(u[ui(d, x, y, z)], c.bx[ui(d, x, y, z)], qq(xi, yi, zi), qq(xi - 1, yi, zi), -1.0);
-                face(v[vi(d, x, y + 1, z)], c.by[vi(d, x, y + 1, z)], qq(xi, yi + 1, zi), qq(xi, yi, zi), 1.0);
-                face(v[vi(d, x, y, z)], c.by[vi(d, x, y, z)], qq(xi, yi, zi), qq(xi, yi - 1, zi), -1.0);
-                face(w[wi(d, x, y, z + 1)], c.bz[wi(d, x, y, z + 1)], qq(xi, yi, zi + 1), qq(xi, yi, zi), 1.0);
-                face(w[wi(d, x, y, z)], c.bz[wi(d, x, y, z)], qq(xi, yi, zi), qq(xi, yi, zi - 1), -1.0);
+                face(
+                    u[ui(d, x + 1, y, z)],
+                    c.bx[ui(d, x + 1, y, z)],
+                    qq(xi + 1, yi, zi),
+                    qq(xi, yi, zi),
+                    1.0,
+                );
+                face(
+                    u[ui(d, x, y, z)],
+                    c.bx[ui(d, x, y, z)],
+                    qq(xi, yi, zi),
+                    qq(xi - 1, yi, zi),
+                    -1.0,
+                );
+                face(
+                    v[vi(d, x, y + 1, z)],
+                    c.by[vi(d, x, y + 1, z)],
+                    qq(xi, yi + 1, zi),
+                    qq(xi, yi, zi),
+                    1.0,
+                );
+                face(
+                    v[vi(d, x, y, z)],
+                    c.by[vi(d, x, y, z)],
+                    qq(xi, yi, zi),
+                    qq(xi, yi - 1, zi),
+                    -1.0,
+                );
+                face(
+                    w[wi(d, x, y, z + 1)],
+                    c.bz[wi(d, x, y, z + 1)],
+                    qq(xi, yi, zi + 1),
+                    qq(xi, yi, zi),
+                    1.0,
+                );
+                face(
+                    w[wi(d, x, y, z)],
+                    c.bz[wi(d, x, y, z)],
+                    qq(xi, yi, zi),
+                    qq(xi, yi, zi - 1),
+                    -1.0,
+                );
                 out[i] = s;
             }
         }
@@ -765,7 +864,10 @@ mod tests {
             op.apply(&y, &mut ay);
             let a = dot(&x, &ay);
             let b = dot(&y, &ax);
-            assert!((a - b).abs() <= 1e-5 * (a.abs() + b.abs() + 1e-30), "{a} vs {b}");
+            assert!(
+                (a - b).abs() <= 1e-5 * (a.abs() + b.abs() + 1e-30),
+                "{a} vs {b}"
+            );
             assert!(dot(&x, &ax) >= -1e-6 * norm(&x).powi(2)); // positive semi-definite
         }
     }
@@ -777,7 +879,15 @@ mod tests {
         let op = Operator::new(&c, false);
         let n = c.n();
         let mut rng = crate::rng::Rng::new(5);
-        let q: Vec<f32> = (0..n).map(|i| if c.label[i] == FLUID { rng.normal() } else { 0.0 }).collect();
+        let q: Vec<f32> = (0..n)
+            .map(|i| {
+                if c.label[i] == FLUID {
+                    rng.normal()
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         let mut aq = vec![0.0; n];
         op.apply(&q, &mut aq);
         let d = c.dims;
@@ -792,7 +902,13 @@ mod tests {
                         continue;
                     }
                     let g = |xx: isize, yy: isize, zz: isize| -> f32 {
-                        if xx < 0 || yy < 0 || zz < 0 || xx >= nx as isize || yy >= ny as isize || zz >= nz as isize {
+                        if xx < 0
+                            || yy < 0
+                            || zz < 0
+                            || xx >= nx as isize
+                            || yy >= ny as isize
+                            || zz >= nz as isize
+                        {
                             0.0
                         } else {
                             q[c.ci(xx as usize, yy as usize, zz as usize)]
@@ -814,7 +930,14 @@ mod tests {
 
     #[test]
     fn cg_converges_all_preconditioners_and_projects() {
-        for (seed, ratio) in [(1u64, 1.0), (2, 10.0), (3, 1000.0), (4, 1000.0), (5, 100.0), (6, 1000.0)] {
+        for (seed, ratio) in [
+            (1u64, 1.0),
+            (2, 10.0),
+            (3, 1000.0),
+            (4, 1000.0),
+            (5, 100.0),
+            (6, 1000.0),
+        ] {
             let c = case(seed, Some(ratio), [32, 32, 32]);
             let op = Operator::new(&c, true);
             let mg = op.cg(&c.d, None, 1e-6, 400, Precond::Multigrid);
@@ -825,8 +948,17 @@ mod tests {
             );
             assert!(mg.rel_res < 2e-6, "mg residual {}", mg.rel_res);
             assert!(jac.rel_res < 3e-6, "jacobi residual {}", jac.rel_res);
-            let diff: f64 = mg.x.iter().zip(&jac.x).map(|(a, b)| ((a - b) as f64).powi(2)).sum::<f64>().sqrt();
-            assert!(diff <= 1e-2 * norm(&mg.x).max(1e-12), "solutions differ {diff} vs {}", norm(&mg.x));
+            let diff: f64 =
+                mg.x.iter()
+                    .zip(&jac.x)
+                    .map(|(a, b)| ((a - b) as f64).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+            assert!(
+                diff <= 1e-2 * norm(&mg.x).max(1e-12),
+                "solutions differ {diff} vs {}",
+                norm(&mg.x)
+            );
         }
     }
 
@@ -843,7 +975,10 @@ mod tests {
         let r = op.cg(&g.case.d, None, 1e-6, 300, Precond::Multigrid);
         assert!(r.rel_res < 2e-6, "{}", r.rel_res);
         let mean: f64 = r.x.iter().map(|&v| v as f64).sum::<f64>() / r.x.len() as f64;
-        assert!(mean.abs() < 1e-5 * norm(&r.x) / (r.x.len() as f64).sqrt() + 1e-9, "mean {mean}");
+        assert!(
+            mean.abs() < 1e-5 * norm(&r.x) / (r.x.len() as f64).sqrt() + 1e-9,
+            "mean {mean}"
+        );
         let sd: f64 = g.case.d.iter().map(|&v| v as f64).sum();
         assert!(sd.abs() < 1e-3 * norm(&g.case.d), "D not compatible: {sd}");
     }
@@ -852,7 +987,11 @@ mod tests {
     fn projected_velocity_is_divergence_free() {
         // No obstacle velocity: D is exactly the flux sum of the generated velocity (closed domains
         // only get their per-component mean of D removed, which is ~0 here since the wall fluxes are 0).
-        for (seed, open, surface, solids) in [(21u64, 0.0f32, 0.0f32, 0.0f32), (22, 1.0, 0.0, 1.0), (23, 0.0, 1.0, 1.0)] {
+        for (seed, open, surface, solids) in [
+            (21u64, 0.0f32, 0.0f32, 0.0f32),
+            (22, 1.0, 0.0, 1.0),
+            (23, 0.0, 1.0, 1.0),
+        ] {
             let mut cfg = GenConfig::train([24, 24, 24]);
             cfg.p_surface = surface;
             cfg.p_open = open;
@@ -864,9 +1003,18 @@ mod tests {
             let op = Operator::new(&g.case, true);
             let r = op.cg(&g.case.d, None, 1e-7, 500, Precond::Multigrid);
             let div = projected_divergence(&g.case, &g.mac.u, &g.mac.v, &g.mac.w, &r.x);
-            let before = projected_divergence(&g.case, &g.mac.u, &g.mac.v, &g.mac.w, &vec![0.0; g.case.n()]);
+            let before = projected_divergence(
+                &g.case,
+                &g.mac.u,
+                &g.mac.v,
+                &g.mac.w,
+                &vec![0.0; g.case.n()],
+            );
             let (nb, na) = (norm(&before), norm(&div));
-            eprintln!("seed {seed}: |div before| {nb:.3e}, after {na:.3e}, cg res {:.2e}", r.rel_res);
+            eprintln!(
+                "seed {seed}: |div before| {nb:.3e}, after {na:.3e}, cg res {:.2e}",
+                r.rel_res
+            );
             assert!(nb > 1e-3);
             assert!(na < 2e-5 * nb, "after {na} before {nb}");
             // The sign written in DESIGN.md (u - beta*(q_hi - q_lo)) is NOT divergence free.
@@ -882,7 +1030,15 @@ mod tests {
         let l = Level::from_case(&c);
         let n = c.n();
         let mut rng = crate::rng::Rng::new(1);
-        let q0: Vec<f32> = (0..n).map(|i| if c.label[i] == FLUID { rng.normal() } else { 0.0 }).collect();
+        let q0: Vec<f32> = (0..n)
+            .map(|i| {
+                if c.label[i] == FLUID {
+                    rng.normal()
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         let wgt: Vec<f64> = (0..n).map(|_| rng.normal() as f64).collect();
         let f = |q: &[f32]| -> f64 {
             let mut t = q.to_vec();
@@ -900,7 +1056,11 @@ mod tests {
             let mut b = q0.clone();
             b[i] -= h;
             let fd = (f(&a) - f(&b)) / (2.0 * h as f64);
-            assert!((fd - g[i] as f64).abs() < 1e-3 * (1.0 + fd.abs()), "i {i}: fd {fd} adj {}", g[i]);
+            assert!(
+                (fd - g[i] as f64).abs() < 1e-3 * (1.0 + fd.abs()),
+                "i {i}: fd {fd} adj {}",
+                g[i]
+            );
         }
     }
 }

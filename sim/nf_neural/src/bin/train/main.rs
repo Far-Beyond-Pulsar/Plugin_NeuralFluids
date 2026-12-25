@@ -15,11 +15,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
-mod real;
 /// The engine's capped log (`engine_fs::disk_budget::CappedLog`), compiled from its own file: it uses only `std`,
 /// and depending on `engine_fs` would put the engine's crates into this standalone workspace.
 #[path = "../../../../../../../../crates/core/engine_fs/src/disk_budget/capped_log.rs"]
 mod capped_log;
+mod real;
 
 /// Bytes per segment of `train_log.csv` (at most three segments are kept).
 const LOG_SEGMENT_BYTES: u64 = 8 << 20;
@@ -134,9 +134,15 @@ fn load_or_make(dir: &PathBuf, name: &str, count: usize, seed0: u64, cfg: &GenCo
         }
     }
     let t = Instant::now();
-    let v: Vec<Case> = (0..count).into_par_iter().map(|i| generate(seed0 + i as u64, cfg).case).collect();
+    let v: Vec<Case> = (0..count)
+        .into_par_iter()
+        .map(|i| generate(seed0 + i as u64, cfg).case)
+        .collect();
     dump::write_cases(&p, &v).unwrap();
-    println!("generated {name}: {count} cases in {:.1}s", t.elapsed().as_secs_f32());
+    println!(
+        "generated {name}: {count} cases in {:.1}s",
+        t.elapsed().as_secs_f32()
+    );
     v
 }
 
@@ -205,14 +211,21 @@ fn main() {
         a.lr,
         a.lr_min
     );
-    let lc = LossCfg { w_sup: a.w_sup, w_res: a.w_res, w_pol: a.w_pol, polish_sweeps: 2, log: false };
+    let lc = LossCfg {
+        w_sup: a.w_sup,
+        w_res: a.w_res,
+        w_pol: a.w_pol,
+        polish_sweeps: 2,
+        log: false,
+    };
     let mut gen = GenConfig::train([a.train_dim; 3]);
     gen.max_log10_ratio = a.max_log10;
     let mut adam = Adam::new(net.theta.len());
     let mut chunk: Vec<Case> = Vec::new();
     let mut chunk_idx = 0u64;
     let mut best = f64::MAX;
-    let mut log = capped_log::CappedLog::open(a.out.join("train_log.csv"), LOG_SEGMENT_BYTES).unwrap();
+    let mut log =
+        capped_log::CappedLog::open(a.out.join("train_log.csv"), LOG_SEGMENT_BYTES).unwrap();
     writeln!(log, "# step,lr,loss,sup,res,pol,secs").unwrap();
     let t0 = Instant::now();
     let mut acc = (LossOut::default(), 0usize);
@@ -220,10 +233,17 @@ fn main() {
         if step % a.steps_per_chunk == 0 {
             let t = Instant::now();
             let base = 1_000_000 + a.seed * 100_000_000 + chunk_idx * 10_000;
-            chunk = (0..a.chunk).into_par_iter().map(|i| generate(base + i as u64, &gen).case).collect();
+            chunk = (0..a.chunk)
+                .into_par_iter()
+                .map(|i| generate(base + i as u64, &gen).case)
+                .collect();
             chunk_idx += 1;
             if chunk_idx <= 2 {
-                println!("generated chunk of {} in {:.1}s", a.chunk, t.elapsed().as_secs_f32());
+                println!(
+                    "generated chunk of {} in {:.1}s",
+                    a.chunk,
+                    t.elapsed().as_secs_f32()
+                );
             }
         }
         let lr = if step < a.warmup {
@@ -233,7 +253,9 @@ fn main() {
             a.lr_min + 0.5 * (a.lr - a.lr_min) * (1.0 + (std::f32::consts::PI * p).cos())
         };
         let start = (step % a.steps_per_chunk * a.batch) % chunk.len();
-        let batch: Vec<&Case> = (0..a.batch).map(|i| &chunk[(start + i) % chunk.len()]).collect();
+        let batch: Vec<&Case> = (0..a.batch)
+            .map(|i| &chunk[(start + i) % chunk.len()])
+            .collect();
         let nparams = net.theta.len();
         let (grad, lo) = batch
             .par_iter()
@@ -260,7 +282,11 @@ fn main() {
         for g in grad.iter_mut() {
             *g *= inv;
         }
-        let gn = grad.iter().map(|&g| (g as f64) * (g as f64)).sum::<f64>().sqrt() as f32;
+        let gn = grad
+            .iter()
+            .map(|&g| (g as f64) * (g as f64))
+            .sum::<f64>()
+            .sqrt() as f32;
         if a.clip > 0.0 && gn > a.clip {
             let s = a.clip / gn;
             for g in grad.iter_mut() {
@@ -294,7 +320,12 @@ fn main() {
             let rep = evaluate(&net, &sets.e32);
             println!("EVAL step {}: {}", step + 1, short(&rep));
             net.save(&a.out.join("latest.nfw")).unwrap();
-            let metric = rep.rows.iter().find(|r| r.name == "net + 2 RBGS").unwrap().res_median;
+            let metric = rep
+                .rows
+                .iter()
+                .find(|r| r.name == "net + 2 RBGS")
+                .unwrap()
+                .res_median;
             if metric < best {
                 best = metric;
                 net.save(&a.out.join("best.nfw")).unwrap();

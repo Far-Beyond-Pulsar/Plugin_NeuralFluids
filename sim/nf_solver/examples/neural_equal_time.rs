@@ -21,29 +21,103 @@ struct Cfg {
 }
 
 fn configs() -> Vec<Cfg> {
-    let mut v = vec![Cfg { family: "overhead", label: "div+grad only".into(), kind: ProjectionKind::Jacobi { iters: 0 }, net: 0, mg: None }];
+    let mut v = vec![Cfg {
+        family: "overhead",
+        label: "div+grad only".into(),
+        kind: ProjectionKind::Jacobi { iters: 0 },
+        net: 0,
+        mg: None,
+    }];
     for it in [4u32, 8, 16, 32, 64, 128] {
-        v.push(Cfg { family: "jacobi", label: format!("Jacobi {it}"), kind: ProjectionKind::Jacobi { iters: it }, net: 0, mg: None });
+        v.push(Cfg {
+            family: "jacobi",
+            label: format!("Jacobi {it}"),
+            kind: ProjectionKind::Jacobi { iters: it },
+            net: 0,
+            mg: None,
+        });
     }
     for it in [1u32, 2, 4, 8, 16, 32] {
-        v.push(Cfg { family: "rbgs", label: format!("RBGS {it}"), kind: ProjectionKind::Rbgs { iters: it }, net: 0, mg: None });
+        v.push(Cfg {
+            family: "rbgs",
+            label: format!("RBGS {it}"),
+            kind: ProjectionKind::Rbgs { iters: it },
+            net: 0,
+            mg: None,
+        });
     }
     for n in [1u32, 2, 3, 4] {
-        v.push(Cfg { family: "mg22", label: format!("MG {n}xV(2,2)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 2, post: 2 }, net: 0, mg: None });
+        v.push(Cfg {
+            family: "mg22",
+            label: format!("MG {n}xV(2,2)"),
+            kind: ProjectionKind::Multigrid {
+                vcycles: n,
+                pre: 2,
+                post: 2,
+            },
+            net: 0,
+            mg: None,
+        });
     }
     for n in [1u32, 2, 3, 4] {
-        v.push(Cfg { family: "mg11", label: format!("MG {n}xV(1,1)"), kind: ProjectionKind::Multigrid { vcycles: n, pre: 1, post: 1 }, net: 0, mg: None });
+        v.push(Cfg {
+            family: "mg11",
+            label: format!("MG {n}xV(1,1)"),
+            kind: ProjectionKind::Multigrid {
+                vcycles: n,
+                pre: 1,
+                post: 1,
+            },
+            net: 0,
+            mg: None,
+        });
     }
     for k in [0u32, 1, 2, 4, 8] {
-        v.push(Cfg { family: "neural", label: format!("Neural+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 1, mg: None });
+        v.push(Cfg {
+            family: "neural",
+            label: format!("Neural+{k} RBGS"),
+            kind: ProjectionKind::Neural { polish_sweeps: k },
+            net: 1,
+            mg: None,
+        });
     }
     for k in [0u32, 2, 4] {
-        v.push(Cfg { family: "neural_large", label: format!("NeuralLarge+{k} RBGS"), kind: ProjectionKind::Neural { polish_sweeps: k }, net: 2, mg: None });
+        v.push(Cfg {
+            family: "neural_large",
+            label: format!("NeuralLarge+{k} RBGS"),
+            kind: ProjectionKind::Neural { polish_sweeps: k },
+            net: 2,
+            mg: None,
+        });
     }
-    v.push(Cfg { family: "neural_mg", label: "Neural+1xV(2,2)".into(), kind: ProjectionKind::Neural { polish_sweeps: 0 }, net: 1, mg: Some((1, 2, 2)) });
-    v.push(Cfg { family: "neural_mg", label: "Neural+1xV(1,1)".into(), kind: ProjectionKind::Neural { polish_sweeps: 0 }, net: 1, mg: Some((1, 1, 1)) });
-    v.push(Cfg { family: "neural_mg", label: "Neural+2xV(1,1)".into(), kind: ProjectionKind::Neural { polish_sweeps: 0 }, net: 1, mg: Some((2, 1, 1)) });
-    v.push(Cfg { family: "exact", label: "Exact PCG".into(), kind: ProjectionKind::Exact, net: 0, mg: None });
+    v.push(Cfg {
+        family: "neural_mg",
+        label: "Neural+1xV(2,2)".into(),
+        kind: ProjectionKind::Neural { polish_sweeps: 0 },
+        net: 1,
+        mg: Some((1, 2, 2)),
+    });
+    v.push(Cfg {
+        family: "neural_mg",
+        label: "Neural+1xV(1,1)".into(),
+        kind: ProjectionKind::Neural { polish_sweeps: 0 },
+        net: 1,
+        mg: Some((1, 1, 1)),
+    });
+    v.push(Cfg {
+        family: "neural_mg",
+        label: "Neural+2xV(1,1)".into(),
+        kind: ProjectionKind::Neural { polish_sweeps: 0 },
+        net: 1,
+        mg: Some((2, 1, 1)),
+    });
+    v.push(Cfg {
+        family: "exact",
+        label: "Exact PCG".into(),
+        kind: ProjectionKind::Exact,
+        net: 0,
+        mg: None,
+    });
     v
 }
 
@@ -54,7 +128,12 @@ fn scenes_for(tier: u32) -> Vec<(&'static str, Build, f32, [u32; 3])> {
         vec![
             ("smoke_plume", scenes::smoke_plume, 0.02, [64, 64, 64]),
             ("hot_plume", scenes::hot_plume, 0.02, [64, 64, 64]),
-            ("rayleigh_taylor", scenes::rayleigh_taylor, 0.005, [64, 64, 64]),
+            (
+                "rayleigh_taylor",
+                scenes::rayleigh_taylor,
+                0.005,
+                [64, 64, 64],
+            ),
             ("vortex_ring", scenes::vortex_ring, 0.02, [64, 64, 64]),
             ("pillars", scenes::pillars, 0.02, [96, 32, 32]),
             ("gas_pour", scenes::gas_pour, 0.02, [96, 64, 16]),
@@ -63,7 +142,12 @@ fn scenes_for(tier: u32) -> Vec<(&'static str, Build, f32, [u32; 3])> {
         vec![
             ("smoke_plume", scenes::smoke_plume, 0.02, [128, 128, 128]),
             ("hot_plume", scenes::hot_plume, 0.02, [128, 128, 128]),
-            ("rayleigh_taylor", scenes::rayleigh_taylor, 0.005, [128, 128, 128]),
+            (
+                "rayleigh_taylor",
+                scenes::rayleigh_taylor,
+                0.005,
+                [128, 128, 128],
+            ),
             ("vortex_ring", scenes::vortex_ring, 0.02, [128, 128, 128]),
             ("pillars", scenes::pillars, 0.02, [128, 64, 64]),
             ("gas_pour", scenes::gas_pour, 0.02, [128, 96, 32]),
@@ -72,8 +156,19 @@ fn scenes_for(tier: u32) -> Vec<(&'static str, Build, f32, [u32; 3])> {
 }
 
 fn gpu_util() -> Option<u32> {
-    let o = std::process::Command::new("nvidia-smi").args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]).output().ok()?;
-    String::from_utf8_lossy(&o.stdout).lines().next()?.trim().parse().ok()
+    let o = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Idle-probe: wait for the previous work to drain and sample the utilisation other processes cause; retry
@@ -134,13 +229,28 @@ fn time_projection(s: &mut FluidSystem, reps: usize) -> Vec<f64> {
 fn main() {
     let gpu = Gpu::new().expect("no adapter");
     assert!(gpu.timestamps, "timestamp queries needed");
-    let only: Option<Vec<String>> = std::env::args().find_map(|a| a.strip_prefix("--scenes=").map(|s| s.split(',').map(String::from).collect()));
-    let tiers: Vec<u32> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
-    let tiers = if tiers.is_empty() { vec![64, 128] } else { tiers };
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/bench/closed_loop.csv");
+    let only: Option<Vec<String>> = std::env::args().find_map(|a| {
+        a.strip_prefix("--scenes=")
+            .map(|s| s.split(',').map(String::from).collect())
+    });
+    let tiers: Vec<u32> = std::env::args()
+        .skip(1)
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    let tiers = if tiers.is_empty() {
+        vec![64, 128]
+    } else {
+        tiers
+    };
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/bench/closed_loop.csv");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let new = !path.exists();
-    let mut csv = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+    let mut csv = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
     if new {
         writeln!(csv, "family,label,kind,net,grid,scene,steps,samples,n_runs,ms_median,ms_min,ms_max,overhead_ms_median,solve_ms_median,div_over_maxD_median,div_over_maxD_p95,div_over_maxD_max,l2_res_median,l2_res_p95,l2_res_max,maxres_over_maxD_median,gpu_util_before,busy,gpu_util_after_idle,adapter").unwrap();
     }
@@ -185,7 +295,8 @@ fn main() {
                     let mut best: Vec<f64> = vec![];
                     for _ in 0..3 {
                         let b = time_projection(&mut s, 60);
-                        if best.is_empty() || pct(&mut b.clone(), 0.5) < pct(&mut best.clone(), 0.5) {
+                        if best.is_empty() || pct(&mut b.clone(), 0.5) < pct(&mut best.clone(), 0.5)
+                        {
                             best = b;
                         }
                     }
@@ -194,7 +305,9 @@ fn main() {
                     let (ua, ba) = quiet_probe(&gpu, 1);
                     attempt += 1;
                     if (busy || ba) && attempt < 3 {
-                        eprintln!("  GPU busy (before {util_before}%, after {ua}%): repeating the timing");
+                        eprintln!(
+                            "  GPU busy (before {util_before}%, after {ua}%): repeating the timing"
+                        );
                         let (ub, bb) = quiet_probe(&gpu, 3);
                         util_before = ub;
                         busy = bb;
@@ -214,7 +327,11 @@ fn main() {
                     c.family, c.label, c.kind, c.net, dims[0], dims[1], dims[2], name, steps, div.len(), t.len(), med, mn, mx, overhead, med - overhead,
                     pct(&mut div, 0.5), pct(&mut div, 0.95), pct(&mut div, 1.0), pct(&mut l2, 0.5), pct(&mut l2, 0.95), pct(&mut l2, 1.0), pct(&mut mres, 0.5), util_before, busy as u8, "", gpu.adapter_name
                 );
-                let row = row.replacen(&format!(",{util_before},{},,", busy as u8), &format!(",{util_before},{},{u_after},", busy as u8), 1);
+                let row = row.replacen(
+                    &format!(",{util_before},{},,", busy as u8),
+                    &format!(",{util_before},{},{u_after},", busy as u8),
+                    1,
+                );
                 writeln!(csv, "{row}").unwrap();
                 csv.flush().unwrap();
                 eprintln!("{:22} {med:7.3} ms (min {mn:.3} max {mx:.3}) div/|D| med {:.2e} p95 {:.2e}  l2res med {:.2e}  gpu {util_before}%{}", c.label, pct(&mut div, 0.5), pct(&mut div, 0.95), pct(&mut l2, 0.5), if busy { " BUSY" } else { "" });

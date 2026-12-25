@@ -93,7 +93,11 @@ impl FluidConfig {
             species_scheme: AdvectionScheme::MacCormack,
             vorticity: 0.0,
             viscosity_iters: 0,
-            projection: ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 },
+            projection: ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
             cfl: 1.0,
             substeps: None,
             max_substeps: 8,
@@ -107,9 +111,21 @@ impl FluidConfig {
     /// The largest acceleration the body force gives a face (`|g| max(1, |1 - beta_max|)`, `beta = rho_ambient
     /// / rho`): how much faster the flow can get in one step than an estimate from before it.
     pub fn max_body_acceleration(&self) -> f32 {
-        let g = (self.gravity[0] * self.gravity[0] + self.gravity[1] * self.gravity[1] + self.gravity[2] * self.gravity[2]).sqrt();
-        let lightest = self.species.iter().map(|s| s.density).fold(self.ambient_density, f32::min).max(1e-6);
-        let heaviest = self.species.iter().map(|s| s.density).fold(self.ambient_density, f32::max);
+        let g = (self.gravity[0] * self.gravity[0]
+            + self.gravity[1] * self.gravity[1]
+            + self.gravity[2] * self.gravity[2])
+            .sqrt();
+        let lightest = self
+            .species
+            .iter()
+            .map(|s| s.density)
+            .fold(self.ambient_density, f32::min)
+            .max(1e-6);
+        let heaviest = self
+            .species
+            .iter()
+            .map(|s| s.density)
+            .fold(self.ambient_density, f32::max);
         let beta_hi = self.ambient_density / lightest;
         let beta_lo = self.ambient_density / heaviest.max(1e-6);
         g * 1f32.max((beta_hi - 1.0).abs()).max((1.0 - beta_lo).abs())
@@ -225,7 +241,10 @@ pub struct StageTimes {
 }
 
 fn pd(d: [u32; 3]) -> Params {
-    Params { d: [d[0], d[1], d[2], 0], ..Default::default() }
+    Params {
+        d: [d[0], d[1], d[2], 0],
+        ..Default::default()
+    }
 }
 
 /// A recording hook between stages (GPU timestamps in the standalone timing functions).
@@ -294,14 +313,21 @@ impl FluidSystem {
     }
 
     fn upload_species_params(&self) {
-        let mut sp = [[self.cfg.ambient_density; 4], [self.cfg.ambient_viscosity; 4], [0.0; 4], [0.0; 4]];
+        let mut sp = [
+            [self.cfg.ambient_density; 4],
+            [self.cfg.ambient_viscosity; 4],
+            [0.0; 4],
+            [0.0; 4],
+        ];
         for (k, spc) in self.cfg.species.iter().enumerate() {
             sp[0][k] = spc.density;
             sp[1][k] = spc.viscosity;
             sp[2][k] = spc.extinction;
             sp[3][k] = spc.dissipation;
         }
-        self.gpu.queue.write_buffer(&self.sp, 0, bytemuck::cast_slice(&sp));
+        self.gpu
+            .queue
+            .write_buffer(&self.sp, 0, bytemuck::cast_slice(&sp));
     }
 
     fn upload_emitters(&self) {
@@ -309,7 +335,9 @@ impl FluidSystem {
         for (i, e) in self.cfg.emitters.iter().enumerate() {
             eb[i] = e.pack();
         }
-        self.gpu.queue.write_buffer(&self.emits, 0, bytemuck::cast_slice(&eb));
+        self.gpu
+            .queue
+            .write_buffer(&self.emits, 0, bytemuck::cast_slice(&eb));
     }
 
     // ---------------------------------------------------------------- scene changes
@@ -320,7 +348,9 @@ impl FluidSystem {
     /// GPU uses [`FluidSystem::colliders`] instead.
     pub fn set_colliders(&mut self, colliders: &[Collider]) {
         self.cfg.colliders.clear();
-        self.cfg.colliders.extend_from_slice(&colliders[..colliders.len().min(self.colliders.capacity() as usize)]);
+        self.cfg.colliders.extend_from_slice(
+            &colliders[..colliders.len().min(self.colliders.capacity() as usize)],
+        );
         self.colliders.upload(&self.cfg.colliders);
     }
     /// The collider table: a host that writes the records on the GPU (the frame's colliders, mapped into this
@@ -335,7 +365,9 @@ impl FluidSystem {
     /// Replace the emitters (at most [`MAX_EMIT`]).
     pub fn set_emitters(&mut self, emitters: &[Emitter]) {
         self.cfg.emitters.clear();
-        self.cfg.emitters.extend_from_slice(&emitters[..emitters.len().min(MAX_EMIT)]);
+        self.cfg
+            .emitters
+            .extend_from_slice(&emitters[..emitters.len().min(MAX_EMIT)]);
         self.upload_emitters();
     }
     /// Change the gravity (metres per second squared, in the grid's axes).
@@ -380,7 +412,11 @@ impl FluidSystem {
             for z in 0..m[2] {
                 for y in 0..m[1] {
                     for x in 0..m[0] {
-                        let mut p = [(x as f32 + 0.5) * dx, (y as f32 + 0.5) * dx, (z as f32 + 0.5) * dx];
+                        let mut p = [
+                            (x as f32 + 0.5) * dx,
+                            (y as f32 + 0.5) * dx,
+                            (z as f32 + 0.5) * dx,
+                        ];
                         p[a] -= 0.5 * dx;
                         v.push(f(p)[a]);
                     }
@@ -396,7 +432,15 @@ impl FluidSystem {
     // ---------------------------------------------------------------- stages
     /// Dispatch a kernel with variant flags; with an active tile list the culled variant runs through an
     /// indirect dispatch (two workgroups per active tile).
-    fn disp<P: ComputeRecorder>(rec: &mut Rec<P>, base: &'static str, mut flags: u32, bufs: &[&Buffer], p: Params, groups: [u32; 3], cull: Option<&CullState>) {
+    fn disp<P: ComputeRecorder>(
+        rec: &mut Rec<P>,
+        base: &'static str,
+        mut flags: u32,
+        bufs: &[&Buffer],
+        p: Params,
+        groups: [u32; 3],
+        cull: Option<&CullState>,
+    ) {
         let pipes = rec.pipes();
         if let Some(c) = cull {
             flags |= V_CULL;
@@ -404,7 +448,13 @@ impl FluidSystem {
             let mut b = [bufs[0]; 16];
             b[..bufs.len()].copy_from_slice(bufs);
             b[bufs.len()] = &c.list;
-            rec.dispatch_indirect(pipes.variant(base, flags), &b[..bufs.len() + 1], p, &c.args, 0);
+            rec.dispatch_indirect(
+                pipes.variant(base, flags),
+                &b[..bufs.len() + 1],
+                p,
+                &c.args,
+                0,
+            );
         } else {
             rec.dispatch(pipes.variant(base, flags), bufs, p, groups);
         }
@@ -413,10 +463,20 @@ impl FluidSystem {
     /// Build the active tile list of this step (no-op without culling).
     fn stage_tiles<E: Encoder + ?Sized>(&mut self, enc: &mut E) {
         // the colliders first: kinematic motion, then the tile mask, when either changed
-        let margin = self.cfg.quality.cull.as_ref().map_or(0.0, |c| c.margin).max(self.cfg.dx);
+        let margin = self
+            .cfg
+            .quality
+            .cull
+            .as_ref()
+            .map_or(0.0, |c| c.margin)
+            .max(self.cfg.dx);
         self.colliders.encode_prepare(enc, margin);
-        let Some(cull) = self.cull.as_mut() else { return };
-        let Some(cs) = self.cfg.quality.cull.clone() else { return };
+        let Some(cull) = self.cull.as_mut() else {
+            return;
+        };
+        let Some(cs) = self.cfg.quality.cull.clone() else {
+            return;
+        };
         {
             let dims = self.cfg.dims;
             let c = &self.cfg;
@@ -426,12 +486,45 @@ impl FluidSystem {
             let mut p = pd(dims);
             p.a = [0, c.emitters.len() as u32, 0, 0];
             p.f = [cs.species_eps, cs.speed_eps, cs.margin, c.dx];
-            rec.dispatch("tile_mark", &[&self.c, &g.u, &g.v, &g.w, self.colliders.mask_buffer(), &self.emits, &cull.raw[cur], self.colliders.buffer()], p, cull.td);
+            rec.dispatch(
+                "tile_mark",
+                &[
+                    &self.c,
+                    &g.u,
+                    &g.v,
+                    &g.w,
+                    self.colliders.mask_buffer(),
+                    &self.emits,
+                    &cull.raw[cur],
+                    self.colliders.buffer(),
+                ],
+                p,
+                cull.td,
+            );
             rec.fill(&cull.count, 1, 0.0);
-            let mut p = Params { d: [cull.td[0], cull.td[1], cull.td[2], cull.nt], ..Default::default() };
+            let mut p = Params {
+                d: [cull.td[0], cull.td[1], cull.td[2], cull.nt],
+                ..Default::default()
+            };
             p.a[0] = cs.dilation_tiles;
-            rec.dispatch("tile_compact", &[&cull.raw[cur], &cull.raw[1 - cur], &cull.act, &cull.list, &cull.count], p, groups1(cull.nt));
-            rec.dispatch("tile_args", &[&cull.count, &cull.args], Params::default(), [1, 1, 1]);
+            rec.dispatch(
+                "tile_compact",
+                &[
+                    &cull.raw[cur],
+                    &cull.raw[1 - cur],
+                    &cull.act,
+                    &cull.list,
+                    &cull.count,
+                ],
+                p,
+                groups1(cull.nt),
+            );
+            rec.dispatch(
+                "tile_args",
+                &[&cull.count, &cull.args],
+                Params::default(),
+                [1, 1, 1],
+            );
         }
         cull.flip = 1 - cull.flip;
     }
@@ -457,7 +550,10 @@ impl FluidSystem {
         let h = dt / sub as f32 / self.cfg.dx;
         let gr = groups3(dims);
         let part = self.advect_part;
-        let fix = self.cfg.conserve_mass && !self.cfg.boundaries.any_open() && !self.cfg.species.is_empty() && part != 2;
+        let fix = self.cfg.conserve_mass
+            && !self.cfg.boundaries.any_open()
+            && !self.cfg.species.is_empty()
+            && part != 2;
         let np = groups1(n)[0];
         let trace = match aq.trace {
             TraceOrder::Rk2 => 0,
@@ -465,9 +561,33 @@ impl FluidSystem {
             TraceOrder::Rk3 => 2,
         };
         let cubic = (aq.interp == Interp::Cubic) as u32;
-        fn sum<P: ComputeRecorder>(rec: &mut Rec<P>, n: u32, np: u32, c: &Buffer, part: &Buffer, ms: &Buffer, slot: u32) {
-            rec.dispatch("sum4", &[c, part], Params { d: [n, 0, 0, 0], ..Default::default() }, groups1(n));
-            rec.dispatch("scalar4", &[part, ms], Params { a: [slot, np, 0, 0], ..Default::default() }, [1, 1, 1]);
+        fn sum<P: ComputeRecorder>(
+            rec: &mut Rec<P>,
+            n: u32,
+            np: u32,
+            c: &Buffer,
+            part: &Buffer,
+            ms: &Buffer,
+            slot: u32,
+        ) {
+            rec.dispatch(
+                "sum4",
+                &[c, part],
+                Params {
+                    d: [n, 0, 0, 0],
+                    ..Default::default()
+                },
+                groups1(n),
+            );
+            rec.dispatch(
+                "scalar4",
+                &[part, ms],
+                Params {
+                    a: [slot, np, 0, 0],
+                    ..Default::default()
+                },
+                [1, 1, 1],
+            );
         }
         if fix {
             sum(&mut rec, n, np, &self.c, &self.fpartial, &self.msum, 0);
@@ -477,8 +597,20 @@ impl FluidSystem {
             let mut flags = 0u32;
             if f16.velocity {
                 let hb = half.expect("f16 buffers");
-                for (src, dst, cnt) in [(&self.g.u, &hb.u, fc[0]), (&self.g.v, &hb.v, fc[1]), (&self.g.w, &hb.w, fc[2])] {
-                    rec.dispatch("pack_f1", &[src, dst], Params { d: [cnt as u32, 0, 0, 0], ..Default::default() }, groups1((cnt as u32).div_ceil(2)));
+                for (src, dst, cnt) in [
+                    (&self.g.u, &hb.u, fc[0]),
+                    (&self.g.v, &hb.v, fc[1]),
+                    (&self.g.w, &hb.w, fc[2]),
+                ] {
+                    rec.dispatch(
+                        "pack_f1",
+                        &[src, dst],
+                        Params {
+                            d: [cnt as u32, 0, 0, 0],
+                            ..Default::default()
+                        },
+                        groups1((cnt as u32).div_ceil(2)),
+                    );
                 }
                 flags |= V_HVEL;
             }
@@ -494,7 +626,15 @@ impl FluidSystem {
                 let mut phi: &Buffer = &self.c;
                 if f16.species {
                     let hb = half.expect("f16 buffers");
-                    rec.dispatch("pack_v4", &[&self.c, &hb.c], Params { d: [n, 0, 0, 0], ..Default::default() }, groups1(n));
+                    rec.dispatch(
+                        "pack_v4",
+                        &[&self.c, &hb.c],
+                        Params {
+                            d: [n, 0, 0, 0],
+                            ..Default::default()
+                        },
+                        groups1(n),
+                    );
                     sflags |= V_HSPEC;
                     phi = &hb.c;
                 }
@@ -505,26 +645,64 @@ impl FluidSystem {
                 if scheme == AdvectionScheme::SemiLagrangian {
                     p.a[3] = cubic;
                 }
-                Self::disp(&mut rec, "advect_scalar", sflags, &[tu, tv, tw, phi, &self.c3, &self.c2], p, gr, cull);
+                Self::disp(
+                    &mut rec,
+                    "advect_scalar",
+                    sflags,
+                    &[tu, tv, tw, phi, &self.c3, &self.c2],
+                    p,
+                    gr,
+                    cull,
+                );
                 p.a[3] = 0;
                 // the result buffer of the scheme
                 let res: &Buffer = match scheme {
                     AdvectionScheme::SemiLagrangian => &self.c2,
                     AdvectionScheme::MacCormack => {
                         p.a[1] = 1;
-                        Self::disp(&mut rec, "advect_scalar", sflags, &[tu, tv, tw, phi, &self.c2, &self.c3], p, gr, cull);
+                        Self::disp(
+                            &mut rec,
+                            "advect_scalar",
+                            sflags,
+                            &[tu, tv, tw, phi, &self.c2, &self.c3],
+                            p,
+                            gr,
+                            cull,
+                        );
                         &self.c3
                     }
                     AdvectionScheme::Bfecc => {
                         p.a[1] = 2;
-                        Self::disp(&mut rec, "advect_scalar", sflags, &[tu, tv, tw, phi, &self.c2, &self.c3], p, gr, cull);
+                        Self::disp(
+                            &mut rec,
+                            "advect_scalar",
+                            sflags,
+                            &[tu, tv, tw, phi, &self.c2, &self.c3],
+                            p,
+                            gr,
+                            cull,
+                        );
                         p.a[1] = 3;
-                        Self::disp(&mut rec, "advect_scalar", sflags, &[tu, tv, tw, phi, &self.c3, &self.c2], p, gr, cull);
+                        Self::disp(
+                            &mut rec,
+                            "advect_scalar",
+                            sflags,
+                            &[tu, tv, tw, phi, &self.c3, &self.c2],
+                            p,
+                            gr,
+                            cull,
+                        );
                         &self.c2
                     }
                 };
                 if let Some(cl) = cull {
-                    rec.dispatch_indirect(pn.variant("copy_tiles4", V_CULL), &[res, &self.c, &cl.list], pd(dims), &cl.args, 0);
+                    rec.dispatch_indirect(
+                        pn.variant("copy_tiles4", V_CULL),
+                        &[res, &self.c, &cl.list],
+                        pd(dims),
+                        &cl.args,
+                        0,
+                    );
                 }
                 let swap_c3 = scheme == AdvectionScheme::MacCormack;
                 if cull.is_none() {
@@ -537,7 +715,15 @@ impl FluidSystem {
             }
             if fix {
                 sum(&mut rec, n, np, &self.c, &self.fpartial, &self.msum, 1);
-                rec.dispatch("rescale", &[&self.c, &self.msum], Params { d: [n, 0, 0, 0], ..Default::default() }, groups1(n));
+                rec.dispatch(
+                    "rescale",
+                    &[&self.c, &self.msum],
+                    Params {
+                        d: [n, 0, 0, 0],
+                        ..Default::default()
+                    },
+                    groups1(n),
+                );
             }
             if part != 1 {
                 let vs = self.cfg.velocity_scheme;
@@ -556,20 +742,52 @@ impl FluidSystem {
                     if vs == AdvectionScheme::SemiLagrangian {
                         p.a[3] = cubic;
                     }
-                    Self::disp(&mut rec, "advect_vel", flags, &[tu, tv, tw, old, mcb, sl], p, gv, cull);
+                    Self::disp(
+                        &mut rec,
+                        "advect_vel",
+                        flags,
+                        &[tu, tv, tw, old, mcb, sl],
+                        p,
+                        gv,
+                        cull,
+                    );
                     p.a[3] = 0;
                     results[a] = match vs {
                         AdvectionScheme::SemiLagrangian => sl,
                         AdvectionScheme::MacCormack => {
                             p.a[1] = 1;
-                            Self::disp(&mut rec, "advect_vel", flags, &[tu, tv, tw, old, sl, mcb], p, gv, cull);
+                            Self::disp(
+                                &mut rec,
+                                "advect_vel",
+                                flags,
+                                &[tu, tv, tw, old, sl, mcb],
+                                p,
+                                gv,
+                                cull,
+                            );
                             mcb
                         }
                         AdvectionScheme::Bfecc => {
                             p.a[1] = 2;
-                            Self::disp(&mut rec, "advect_vel", flags, &[tu, tv, tw, old, sl, mcb], p, gv, cull);
+                            Self::disp(
+                                &mut rec,
+                                "advect_vel",
+                                flags,
+                                &[tu, tv, tw, old, sl, mcb],
+                                p,
+                                gv,
+                                cull,
+                            );
                             p.a[1] = 3;
-                            Self::disp(&mut rec, "advect_vel", flags, &[tu, tv, tw, old, mcb, sl], p, gv, cull);
+                            Self::disp(
+                                &mut rec,
+                                "advect_vel",
+                                flags,
+                                &[tu, tv, tw, old, mcb, sl],
+                                p,
+                                gv,
+                                cull,
+                            );
                             sl
                         }
                     };
@@ -604,7 +822,26 @@ impl FluidSystem {
         let colls = self.colliders.buffer();
         p.a = [0, c.emitters.len() as u32, 0, 0];
         p.f = [c.ambient_density, dt, c.ambient_viscosity, c.dx];
-        Self::disp(&mut rec, "cell_update", 0, &[&self.c, &g.label, &g.solid, &self.rho, &self.nu, &self.ext, colls, &self.emits, &self.sp, self.colliders.mask_buffer()], p, groups3(dims), cull);
+        Self::disp(
+            &mut rec,
+            "cell_update",
+            0,
+            &[
+                &self.c,
+                &g.label,
+                &g.solid,
+                &self.rho,
+                &self.nu,
+                &self.ext,
+                colls,
+                &self.emits,
+                &self.sp,
+                self.colliders.mask_buffer(),
+            ],
+            p,
+            groups3(dims),
+            cull,
+        );
         let mut p = pd(dims);
         p.a = [c.boundaries.mask(), 0, c.emitters.len() as u32, 0];
         p.f = [c.ambient_density, dt, 0.0, c.dx];
@@ -613,7 +850,19 @@ impl FluidSystem {
             &mut rec,
             "faces",
             0,
-            &[&g.label, &g.solid, &self.rho, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz, colls, &self.emits],
+            &[
+                &g.label,
+                &g.solid,
+                &self.rho,
+                &g.u,
+                &g.v,
+                &g.w,
+                &g.bx,
+                &g.by,
+                &g.bz,
+                colls,
+                &self.emits,
+            ],
             p,
             groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]),
             cull,
@@ -621,11 +870,16 @@ impl FluidSystem {
     }
 
     fn has_viscosity(&self) -> bool {
-        self.cfg.viscosity_iters > 0 && (self.cfg.ambient_viscosity > 0.0 || self.cfg.species.iter().any(|s| s.viscosity > 0.0))
+        self.cfg.viscosity_iters > 0
+            && (self.cfg.ambient_viscosity > 0.0
+                || self.cfg.species.iter().any(|s| s.viscosity > 0.0))
     }
 
     fn stage_forces<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32) {
-        if self.cfg.vorticity <= 0.0 && !self.has_viscosity() && self.cfg.quality.turbulence.is_none() {
+        if self.cfg.vorticity <= 0.0
+            && !self.has_viscosity()
+            && self.cfg.quality.turbulence.is_none()
+        {
             return;
         }
         let dims = self.cfg.dims;
@@ -638,19 +892,38 @@ impl FluidSystem {
         if let Some(t) = self.cfg.quality.turbulence {
             let mut p = pd(dims);
             p.a = [t.octaves.clamp(1, 4), t.species_mask as u32, t.seed, 0];
-            p.f = [dx, dt, t.strength, std::f32::consts::TAU / t.wavelength.max(1e-3)];
+            p.f = [
+                dx,
+                dt,
+                t.strength,
+                std::f32::consts::TAU / t.wavelength.max(1e-3),
+            ];
             p.g = [self.time, t.drift, t.mask_fraction, 0.0];
-            rec.dispatch("turbulence", &[&self.c, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz], p, groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
+            rec.dispatch(
+                "turbulence",
+                &[&self.c, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz],
+                p,
+                groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]),
+            );
         }
         if eps > 0.0 {
             let mut p = pd(dims);
             p.f[0] = dx;
             rec.dispatch("vorticity", &[&g.u, &g.v, &g.w, &self.om], p, groups3(dims));
             p.f = [dx, dt, eps, 0.0];
-            rec.dispatch("confine", &[&self.om, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz], p, groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
+            rec.dispatch(
+                "confine",
+                &[&self.om, &g.u, &g.v, &g.w, &g.bx, &g.by, &g.bz],
+                p,
+                groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]),
+            );
         }
         if visc {
-            let n3 = [(&g.u, &self.u2, &self.u3, &g.bx), (&g.v, &self.v2, &self.v3, &g.by), (&g.w, &self.w2, &self.w3, &g.bz)];
+            let n3 = [
+                (&g.u, &self.u2, &self.u3, &g.bx),
+                (&g.v, &self.v2, &self.v3, &g.by),
+                (&g.w, &self.w2, &self.w3, &g.bz),
+            ];
             for (a, (u, x, y, b)) in n3.iter().enumerate() {
                 let mut m = dims;
                 m[a] += 1;
@@ -676,7 +949,12 @@ impl FluidSystem {
         let mx = self.proj.max_speed_buffer();
         rec.fill(mx, 1, 0.0);
         let g = &self.g;
-        rec.dispatch("maxvel", &[&g.u, &g.v, &g.w, mx], pd(dims), groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]));
+        rec.dispatch(
+            "maxvel",
+            &[&g.u, &g.v, &g.w, mx],
+            pd(dims),
+            groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]),
+        );
     }
 
     /// Sub-steps for `dt` from the max velocity `umax` (plus `margin` m/s).
@@ -724,7 +1002,13 @@ impl FluidSystem {
     }
 
     /// Every stage of one step into `enc`, `mark` between the stages.
-    fn record_step<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, sub: u32, mark: Mark<'_, E>) -> Result<(), ProjectionError> {
+    fn record_step<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        dt: f32,
+        sub: u32,
+        mark: Mark<'_, E>,
+    ) -> Result<(), ProjectionError> {
         let d0 = self.ctx.dispatches;
         mark(enc);
         self.stage_tiles(enc);
@@ -744,7 +1028,9 @@ impl FluidSystem {
             true
         } else if self.cfg.quality.projection.lag_sweeps > 0 {
             let kind = self.proj.kind();
-            self.proj.set_kind(ProjectionKind::Rbgs { iters: self.cfg.quality.projection.lag_sweeps });
+            self.proj.set_kind(ProjectionKind::Rbgs {
+                iters: self.cfg.quality.projection.lag_sweeps,
+            });
             let r = self.proj.record(enc, &self.g);
             self.proj.set_kind(kind);
             r?;
@@ -781,7 +1067,12 @@ impl FluidSystem {
     }
 
     /// One step of `dt` seconds after `sub` sub-steps were chosen.
-    fn encode_with<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, sub: u32) -> Result<(), ProjectionError> {
+    fn encode_with<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        dt: f32,
+        sub: u32,
+    ) -> Result<(), ProjectionError> {
         self.last_substeps = sub;
         self.advance_colliders(dt);
         self.record_step(enc, dt, sub, &mut |_| {})?;
@@ -794,12 +1085,18 @@ impl FluidSystem {
     /// Record one step of `dt` seconds into `enc`, after whatever this submission holds (see
     /// [`FluidSystem::begin_submit`]). Never waits on the GPU: the sub-step count comes from
     /// `FluidConfig::substeps` or from a max-velocity read that arrives without waiting (see the module notes).
-    pub fn encode_step<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32) -> Result<(), ProjectionError> {
+    pub fn encode_step<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        dt: f32,
+    ) -> Result<(), ProjectionError> {
         let sub = self.estimate_substeps(dt);
         self.encode_with(enc, dt, sub)?;
         if self.cfg.substeps.is_none() {
             let device = self.gpu.device.clone();
-            let read = self.cfl_read.get_or_insert_with(|| AsyncWord::new(&device, "nf max velocity"));
+            let read = self
+                .cfl_read
+                .get_or_insert_with(|| AsyncWord::new(&device, "nf max velocity"));
             read.request(enc, self.proj.max_speed_buffer());
         }
         Ok(())
@@ -842,7 +1139,12 @@ impl FluidSystem {
         let fc = face_counts(dims);
         if (q.f16.velocity || q.f16.species) && self.half.is_none() {
             let s = |l: &str, c: u64| self.gpu.storage(l, c * 4);
-            self.half = Some(HalfBufs { u: s("u f16", (fc[0] as u64).div_ceil(2)), v: s("v f16", (fc[1] as u64).div_ceil(2)), w: s("w f16", (fc[2] as u64).div_ceil(2)), c: s("species f16", 2 * n) });
+            self.half = Some(HalfBufs {
+                u: s("u f16", (fc[0] as u64).div_ceil(2)),
+                v: s("v f16", (fc[1] as u64).div_ceil(2)),
+                w: s("w f16", (fc[2] as u64).div_ceil(2)),
+                c: s("species f16", 2 * n),
+            });
         }
         if q.cull.is_some() {
             if let Some(c) = self.cull.as_ref() {
@@ -851,21 +1153,39 @@ impl FluidSystem {
                 self.gpu.upload(&c.raw[0], &ones);
                 self.gpu.upload(&c.raw[1], &ones);
             } else {
-                let td = [dims[0].div_ceil(8), dims[1].div_ceil(8), dims[2].div_ceil(8)];
+                let td = [
+                    dims[0].div_ceil(8),
+                    dims[1].div_ceil(8),
+                    dims[2].div_ceil(8),
+                ];
                 let nt = td[0] * td[1] * td[2];
                 assert!(nt <= 32767, "culling supports at most 32767 tiles");
                 let gpu = &self.gpu;
                 let ones = vec![1u32; nt as usize];
-                let raw = [gpu.storage("tile raw a", nt as u64 * 4), gpu.storage("tile raw b", nt as u64 * 4)];
+                let raw = [
+                    gpu.storage("tile raw a", nt as u64 * 4),
+                    gpu.storage("tile raw b", nt as u64 * 4),
+                ];
                 gpu.upload(&raw[0], &ones);
                 gpu.upload(&raw[1], &ones);
                 let args = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("tile args"),
                     size: 16,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::INDIRECT
+                        | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                self.cull = Some(CullState { raw, flip: 0, act: gpu.storage("tile active", nt as u64 * 4), list: gpu.storage("tile list", nt as u64 * 4), count: gpu.storage("tile count", 4), args, td, nt });
+                self.cull = Some(CullState {
+                    raw,
+                    flip: 0,
+                    act: gpu.storage("tile active", nt as u64 * 4),
+                    list: gpu.storage("tile list", nt as u64 * 4),
+                    count: gpu.storage("tile count", 4),
+                    args,
+                    td,
+                    nt,
+                });
             }
         } else {
             self.cull = None;
@@ -874,7 +1194,13 @@ impl FluidSystem {
 
     /// Dispatches recorded by the last step: (advection, cells+faces, forces, max-velocity, projection).
     pub fn dispatch_counts(&self) -> [usize; 5] {
-        [self.counts[0], self.counts[1], self.counts[2], self.counts[3], self.proj.last_dispatches()]
+        [
+            self.counts[0],
+            self.counts[1],
+            self.counts[2],
+            self.counts[3],
+            self.proj.last_dispatches(),
+        ]
     }
 }
 
@@ -886,7 +1212,11 @@ impl FluidSystem {
     }
     pub fn read_velocity(&self) -> [Vec<f32>; 3] {
         let fc = self.g.face_counts();
-        [self.gpu.read(&self.g.u, fc[0]), self.gpu.read(&self.g.v, fc[1]), self.gpu.read(&self.g.w, fc[2])]
+        [
+            self.gpu.read(&self.g.u, fc[0]),
+            self.gpu.read(&self.g.v, fc[1]),
+            self.gpu.read(&self.g.w, fc[2]),
+        ]
     }
     pub fn read_labels(&self) -> Vec<u32> {
         self.gpu.read(&self.g.label, self.n_cells())
@@ -906,8 +1236,12 @@ impl FluidSystem {
             for y in 0..d[1] {
                 for x in 0..d[0] {
                     let i = x + d[0] * (y + d[1] * z);
-                    let a = 0.5 * (u[x + (d[0] + 1) * (y + d[1] * z)] + u[x + 1 + (d[0] + 1) * (y + d[1] * z)]);
-                    let b = 0.5 * (v[x + d[0] * (y + (d[1] + 1) * z)] + v[x + d[0] * (y + 1 + (d[1] + 1) * z)]);
+                    let a = 0.5
+                        * (u[x + (d[0] + 1) * (y + d[1] * z)]
+                            + u[x + 1 + (d[0] + 1) * (y + d[1] * z)]);
+                    let b = 0.5
+                        * (v[x + d[0] * (y + (d[1] + 1) * z)]
+                            + v[x + d[0] * (y + 1 + (d[1] + 1) * z)]);
                     let c = 0.5 * (w[i] + w[i + d[0] * d[1]]);
                     out[i] = (a * a + b * b + c * c).sqrt();
                 }
@@ -933,10 +1267,16 @@ impl FluidSystem {
         let sub = self.pick_substeps(dt);
         self.last_substeps = sub;
         self.advance_colliders(dt);
-        let mut timer = self.timer.take().unwrap_or_else(|| nf_core::GpuTimer::new(&self.gpu, 16));
+        let mut timer = self
+            .timer
+            .take()
+            .unwrap_or_else(|| nf_core::GpuTimer::new(&self.gpu, 16));
         timer.reset();
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        self.record_step(&mut enc, dt, sub, &mut |e: &mut wgpu::CommandEncoder| timer.mark(e)).expect("projection");
+        self.record_step(&mut enc, dt, sub, &mut |e: &mut wgpu::CommandEncoder| {
+            timer.mark(e)
+        })
+        .expect("projection");
         self.ctx.flush();
         timer.resolve(&mut enc);
         self.gpu.queue.submit([enc.finish()]);
@@ -947,7 +1287,15 @@ impl FluidSystem {
         if v.len() < 6 {
             return GpuStepTimes::default();
         }
-        GpuStepTimes { tiles_ms: v[0], advect_ms: v[1], cells_faces_ms: v[2], forces_ms: v[3], project_ms: v[4], maxvel_ms: v[5], total_ms: v.iter().sum() }
+        GpuStepTimes {
+            tiles_ms: v[0],
+            advect_ms: v[1],
+            cells_faces_ms: v[2],
+            forces_ms: v[3],
+            project_ms: v[4],
+            maxvel_ms: v[5],
+            total_ms: v.iter().sum(),
+        }
     }
 
     /// One real step like `step`, but every finer stage is its own submit bracketed by GPU timestamps (the
@@ -959,7 +1307,10 @@ impl FluidSystem {
         let sub = self.pick_substeps(dt);
         self.last_substeps = sub;
         self.advance_colliders(dt);
-        let mut timer = self.timer.take().unwrap_or_else(|| nf_core::GpuTimer::new(&self.gpu, 16));
+        let mut timer = self
+            .timer
+            .take()
+            .unwrap_or_else(|| nf_core::GpuTimer::new(&self.gpu, 16));
         let mut out = FineStepTimes::default();
         macro_rules! timed {
             ($body:expr) => {{
@@ -979,25 +1330,48 @@ impl FluidSystem {
         }
         out.misc_ms += timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_tiles(e));
         self.advect_part = 1;
-        out.advect_species_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_advect(e, dt, sub));
+        out.advect_species_ms =
+            timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_advect(e, dt, sub));
         self.advect_part = 2;
-        out.advect_velocity_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_advect(e, dt, sub));
+        out.advect_velocity_ms =
+            timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_advect(e, dt, sub));
         self.advect_part = 0;
-        out.cells_faces_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_cells_faces(e, dt));
-        out.forces_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_forces(e, dt));
-        out.divergence_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.proj.encode_divergence(e, &s.g));
-        out.solve_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.proj.encode_neural_solve(e, &s.g).expect("projection"));
-        out.gradient_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.proj.encode_gradient(e, &s.g));
+        out.cells_faces_ms =
+            timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_cells_faces(e, dt));
+        out.forces_ms =
+            timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s.stage_forces(e, dt));
+        out.divergence_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s
+            .proj
+            .encode_divergence(e, &s.g));
+        out.solve_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s
+            .proj
+            .encode_neural_solve(e, &s.g)
+            .expect("projection"));
+        out.gradient_ms = timed!(|s: &mut FluidSystem, e: &mut wgpu::CommandEncoder| s
+            .proj
+            .encode_gradient(e, &s.g));
         self.timer = Some(timer);
         self.time += dt;
         self.steps += 1;
-        out.total_ms = out.advect_species_ms + out.advect_velocity_ms + out.cells_faces_ms + out.forces_ms + out.divergence_ms + out.solve_ms + out.gradient_ms + out.misc_ms;
+        out.total_ms = out.advect_species_ms
+            + out.advect_velocity_ms
+            + out.cells_faces_ms
+            + out.forces_ms
+            + out.divergence_ms
+            + out.solve_ms
+            + out.gradient_ms
+            + out.misc_ms;
         out
     }
 
     /// Like `step`, but runs the stages up to the projection, writes the projection case (`NFPC`, with
     /// `q_prev` = warm start and, if `with_ref`, `q_ref` from an Exact solve) and then completes the step.
-    pub fn step_capturing(&mut self, dt: f32, path: &std::path::Path, with_ref: bool) -> std::io::Result<()> {
+    pub fn step_capturing(
+        &mut self,
+        dt: f32,
+        path: &std::path::Path,
+        with_ref: bool,
+    ) -> std::io::Result<()> {
         let sub = self.pick_substeps(dt);
         self.advance_colliders(dt);
         self.submit_stage(|s, e| {
@@ -1041,7 +1415,9 @@ impl FluidSystem {
         self.step(dt); // warm up (pipelines, bind groups)
         self.gpu.sync();
         let mut t = StageTimes::default();
-        let run = |sys: &mut FluidSystem, f: &dyn Fn(&mut FluidSystem, &mut wgpu::CommandEncoder)| -> f64 {
+        let run = |sys: &mut FluidSystem,
+                   f: &dyn Fn(&mut FluidSystem, &mut wgpu::CommandEncoder)|
+         -> f64 {
             sys.gpu.sync();
             let t0 = Instant::now();
             for _ in 0..reps {
