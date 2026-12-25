@@ -389,8 +389,9 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 - **Known bug, not yet fixed:** in the editor, on a large outdoor level, enabling volumes turned the sky black and the
   medium did not appear. With the volumes disabled or the plugin off, the same view rendered correctly. The cause is not
   known.
-- One sun. The light from all sides (the sky's, and with GI the scene's bounce: Helio's `air_light`) is single
-  scattering, dimmed only by what the volume itself absorbs of it.
+- One sun. The light from all sides (the sky's, and with GI the scene's bounce: Helio's `air_light`) counts as even: its
+  mean over all directions, scattered as often as it is in the volume (Helio's `media_lit_evenly`), so smoke is no
+  brighter on the side of the brighter sky.
 - Lamps give single scattering only (the network was trained for one distant light).
 - Volumes shadow each other and the scene from the sun alone, not from lamps, and the ground only in a level with an
   atmosphere. Two volumes on one line of sunlight count as one spread between them for what stands in the gap.

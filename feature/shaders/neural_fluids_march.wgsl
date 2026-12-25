@@ -23,7 +23,7 @@
 // side, so a cube reads exactly as in training. Point and spot lights give
 // single scattering only (the network was trained on one distant light). What
 // arrives from all sides (the sky, the scene's bounce) is the frame's
-// `air_light`, dimmed by what the volume absorbs of it on the way in
+// `air_light`, as much of it as the volume holds there
 // (`surroundings_reaching`).
 //
 // Every loop has a constant bound.
@@ -164,18 +164,15 @@ fn self_transmittance(slot: u32, band: u32, p: Probes, uvw: vec3<f32>) -> f32 {
     return exp(-min(tau * p.sigma_t * seg, 60.0));
 }
 
-// The share of an even light around the volume that reaches `uvw`: four wide
+// What the volume scatters at `uvw` back along `ray_dir` of an even light
+// around it (`media_lit_evenly`): the way out is looked at along four wide
 // cones (a tetrahedron's directions), each of three coarse probes, longer and
-// coarser the farther out. What a medium scatters is not lost to an even
-// light, only what it absorbs, so the way out counts as much shorter the
-// higher the albedo `alpha`: the similarity relation's
-// sqrt((1 - alpha) (1 - alpha g)) (van de Hulst), 0 for a medium that absorbs
-// nothing, which under an even light looks like that light.
-fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha: f32, g_aniso: f32) -> f32 {
-    let absorbed = sqrt(max((1.0 - alpha) * (1.0 - alpha * g_aniso), 0.0)) * p.sigma_t;
-    if absorbed <= 1e-4 { return 1.0; }
+// coarser the farther out.
+fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, albedo: vec3<f32>, g_aniso: f32, ray_dir: vec3<f32>) -> vec3<f32> {
+    let turned = media_turned(albedo, g_aniso);
     let inside = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0));
-    var sum = 0.0;
+    var reached = vec3<f32>(0.0);
+    var seen = vec4<f32>(0.0);
     for (var k = 0u; k < 4u; k++) {
         let turn = vec3<f32>(select(1.0, -1.0, k == 1u || k == 2u), select(1.0, -1.0, k == 1u || k == 3u),
             select(1.0, -1.0, k == 2u || k == 3u)) * 0.57735027;
@@ -191,9 +188,11 @@ fn surroundings_reaching(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, alpha:
             from_here = to;
             to *= 3.0;
         }
-        sum += exp(-min(depth * absorbed, 60.0));
+        let let_in = exp(-min(depth * p.sigma_t * turned.extinction, vec3<f32>(60.0)));
+        reached += let_in / 4.0;
+        seen += helio_hg_phase(dot(d, ray_dir), g_aniso) * vec4<f32>(let_in, 1.0);
     }
-    return sum / 4.0;
+    return media_lit_evenly(turned, reached, seen.rgb / seen.w);
 }
 
 // What the atmosphere leaves of the sun on its way to `at`, by channel: what
@@ -341,7 +340,7 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
             lamps_tested = 0u;
             let station_t = dot(station_pos - ray.origin, ray.dir);
             surroundings = air_light_at(air_light, linear_samp, ray.uv, station_t * depth_per_metre)
-                * surroundings_reaching(slot, band, p, volume_uvw(v, station_pos), alpha, aniso);
+                * surroundings_reaching(slot, band, p, volume_uvw(v, station_pos), albedo, aniso, ray.dir);
         }
 
         var light = albedo * surroundings * intensity;
