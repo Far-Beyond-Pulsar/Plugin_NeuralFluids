@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use glam::Vec3;
-use helio_core::graph::ports::{Access, Io, Port, PortDecl, Ports, Texture};
+use helio_core::graph::ports::{Access, Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::graph::PassIo;
 use helio_core::{
     BufferHandle, Demands, GpuCameraUniforms, PassContext, PortReads, PrepareContext, RenderPass,
