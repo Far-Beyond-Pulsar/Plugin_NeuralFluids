@@ -137,7 +137,8 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
 
 // The join reads rows of these sizes.
 const _: () = assert!(
-    size_of::<NeuralFluidsSourceRow>() as u64 == helio_pass_neural_fluids::scene_rows::VOLUME_SOURCE_ROW_BYTES
+    size_of::<NeuralFluidsSourceRow>() as u64
+        == helio_pass_neural_fluids::scene_rows::VOLUME_SOURCE_ROW_BYTES
 );
 
 #[cfg(test)]

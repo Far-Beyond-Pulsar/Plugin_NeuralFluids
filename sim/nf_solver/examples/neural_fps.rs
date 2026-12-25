@@ -15,16 +15,27 @@ fn pct(v: &mut Vec<f64>, p: f64) -> f64 {
 
 fn gpu_util() -> u32 {
     std::process::Command::new("nvidia-smi")
-        .args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"])
+        .args([
+            "--query-gpu=utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ])
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next()?.trim().parse().ok())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()?
+                .trim()
+                .parse()
+                .ok()
+        })
         .unwrap_or(0)
 }
 
 fn main() {
     let gpu = Gpu::new().expect("no adapter");
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/bench/step_cost.csv");
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/bench/step_cost.csv");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut csv = std::fs::File::create(&path).unwrap();
     writeln!(csv, "kind,grid,scene,n_runs,step_ms_median,step_ms_min,step_ms_max,pipelined_ms_per_step,fps_pipelined,gpu_util_before,adapter").unwrap();
@@ -32,11 +43,44 @@ fn main() {
     let kinds: Vec<(&str, ProjectionKind, u8, Option<(u32, u32, u32)>)> = vec![
         ("Jacobi 20", ProjectionKind::Jacobi { iters: 20 }, 0, None),
         ("RBGS 20", ProjectionKind::Rbgs { iters: 20 }, 0, None),
-        ("MG 1xV(2,2)", ProjectionKind::Multigrid { vcycles: 1, pre: 2, post: 2 }, 0, None),
-        ("MG 2xV(2,2)", ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 }, 0, None),
-        ("Neural+0 RBGS", ProjectionKind::Neural { polish_sweeps: 0 }, 1, None),
-        ("Neural+2 RBGS", ProjectionKind::Neural { polish_sweeps: 2 }, 1, None),
-        ("Neural+1xV(2,2)", ProjectionKind::Neural { polish_sweeps: 0 }, 1, Some((1, 2, 2))),
+        (
+            "MG 1xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 1,
+                pre: 2,
+                post: 2,
+            },
+            0,
+            None,
+        ),
+        (
+            "MG 2xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
+            0,
+            None,
+        ),
+        (
+            "Neural+0 RBGS",
+            ProjectionKind::Neural { polish_sweeps: 0 },
+            1,
+            None,
+        ),
+        (
+            "Neural+2 RBGS",
+            ProjectionKind::Neural { polish_sweeps: 2 },
+            1,
+            None,
+        ),
+        (
+            "Neural+1xV(2,2)",
+            ProjectionKind::Neural { polish_sweeps: 0 },
+            1,
+            Some((1, 2, 2)),
+        ),
         ("Exact PCG", ProjectionKind::Exact, 0, None),
     ];
     for n in [32u32, 48, 64, 96, 128] {
@@ -78,7 +122,9 @@ fn main() {
                 }
                 gpu.sync();
                 let pipe = t0.elapsed().as_secs_f64() * 1e3 / 100.0;
-                if best.as_ref().map_or(true, |(b, _)| pct(&mut v.clone(), 0.5) < pct(&mut b.clone(), 0.5)) {
+                if best.as_ref().map_or(true, |(b, _)| {
+                    pct(&mut v.clone(), 0.5) < pct(&mut b.clone(), 0.5)
+                }) {
                     best = Some((v, pipe));
                 }
             }

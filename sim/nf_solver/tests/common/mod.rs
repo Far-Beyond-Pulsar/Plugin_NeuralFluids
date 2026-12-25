@@ -19,14 +19,24 @@ pub fn pipes() -> Option<Arc<Pipes>> {
 pub struct Lcg(pub u64);
 impl Lcg {
     pub fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 40) as f32) / (1u64 << 24) as f32
     }
 }
 
 /// Build a projection case: `rho(x,y,z) <= 0` marks a SOLID cell, otherwise the density; `open` = [lo x,hi x,lo y,hi y,lo z,hi z].
 /// Velocity random (amplitude `amp`), zero on wall faces.
-pub fn make_case(gpu: &Arc<Gpu>, dims: [u32; 3], rho: impl Fn(usize, usize, usize) -> f32, open: [bool; 6], amp: f32, seed: u64) -> MacBuffers {
+pub fn make_case(
+    gpu: &Arc<Gpu>,
+    dims: [u32; 3],
+    rho: impl Fn(usize, usize, usize) -> f32,
+    open: [bool; 6],
+    amp: f32,
+    seed: u64,
+) -> MacBuffers {
     let [nx, ny, nz] = dims.map(|d| d as usize);
     let mut g = MacBuffers::new(gpu, dims);
     let n = nx * ny * nz;
@@ -77,7 +87,11 @@ pub fn make_case(gpu: &Arc<Gpu>, dims: [u32; 3], rho: impl Fn(usize, usize, usiz
                         }
                     }
                     bs[a][fi] = beta;
-                    vs[a][fi] = if beta > 0.0 { amp * (rng.next() - 0.5) } else { 0.0 };
+                    vs[a][fi] = if beta > 0.0 {
+                        amp * (rng.next() - 0.5)
+                    } else {
+                        0.0
+                    };
                 }
             }
         }

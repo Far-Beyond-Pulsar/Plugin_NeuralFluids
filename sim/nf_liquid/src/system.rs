@@ -94,7 +94,10 @@ pub struct LiquidSystem {
 }
 
 fn pd(d: [u32; 3]) -> Params {
-    Params { d: [d[0], d[1], d[2], 0], ..Default::default() }
+    Params {
+        d: [d[0], d[1], d[2], 0],
+        ..Default::default()
+    }
 }
 
 fn pack_emitter(e: &LiquidEmitter) -> [[f32; 4]; 4] {
@@ -103,13 +106,21 @@ fn pack_emitter(e: &LiquidEmitter) -> [[f32; 4]; 4] {
         EmitterShape::Box { centre, half } => (1.0, centre, 0.0, half),
         EmitterShape::Nozzle { centre, radius } => (2.0, centre, radius, [0.0; 3]),
     };
-    [[kind, e.species as f32, e.jitter, 0.0], [c[0], c[1], c[2], r], [h[0], h[1], h[2], 0.0], [e.velocity[0], e.velocity[1], e.velocity[2], 0.0]]
+    [
+        [kind, e.species as f32, e.jitter, 0.0],
+        [c[0], c[1], c[2], r],
+        [h[0], h[1], h[2], 0.0],
+        [e.velocity[0], e.velocity[1], e.velocity[2], 0.0],
+    ]
 }
 
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 40) as f32) / (1u64 << 24) as f32
     }
 }
@@ -117,7 +128,14 @@ impl Lcg {
 /// Particles on a jittered `k^3` lattice per cell (`k = round(cbrt(ppc))`, `cfg.particles_per_cell`) wherever
 /// `inside` is true, inside `lo..hi` and the domain and outside every collider of `cfg`; `rng` seeds the jitter.
 /// CPU only (a host may run it on a worker and hand the points to [`LiquidSystem::append_points`]).
-pub fn seed_points(cfg: &LiquidConfig, rng: u64, lo: [f32; 3], hi: [f32; 3], species: usize, inside: impl Fn([f32; 3]) -> bool) -> Vec<[f32; 4]> {
+pub fn seed_points(
+    cfg: &LiquidConfig,
+    rng: u64,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    species: usize,
+    inside: impl Fn([f32; 3]) -> bool,
+) -> Vec<[f32; 4]> {
     let dx = cfg.dx;
     let ppc = cfg.particles_per_cell.max(1) as i32;
     // a k^3 lattice with k = ceil(cbrt(ppc)); when ppc is not a cube an evenly spread subset of exactly ppc sub-cells is kept
@@ -127,7 +145,10 @@ pub fn seed_points(cfg: &LiquidConfig, rng: u64, lo: [f32; 3], hi: [f32; 3], spe
     let mut rng = Lcg(rng ^ 0x9E3779B97F4A7C15);
     let mut out: Vec<[f32; 4]> = Vec::new();
     let cl = |v: f32, a: u32| ((v / dx).floor() as i32).clamp(0, a as i32 - 1);
-    let (c0, c1) = ([cl(lo[0], dims[0]), cl(lo[1], dims[1]), cl(lo[2], dims[2])], [cl(hi[0], dims[0]), cl(hi[1], dims[1]), cl(hi[2], dims[2])]);
+    let (c0, c1) = (
+        [cl(lo[0], dims[0]), cl(lo[1], dims[1]), cl(lo[2], dims[2])],
+        [cl(hi[0], dims[0]), cl(hi[1], dims[1]), cl(hi[2], dims[2])],
+    );
     let margin = cfg.collider_margin * dx;
     for cz in c0[2]..=c1[2] {
         for cy in c0[1]..=c1[1] {
@@ -138,7 +159,11 @@ pub fn seed_points(cfg: &LiquidConfig, rng: u64, lo: [f32; 3], hi: [f32; 3], spe
                             let i = sx + k * (sy + k * sz);
                             let keep = ((i + 1) * ppc) / k3 > (i * ppc) / k3;
                             let sj = cfg.seed_jitter;
-                            let jit = [0.5 + (rng.next() - 0.5) * sj, 0.5 + (rng.next() - 0.5) * sj, 0.5 + (rng.next() - 0.5) * sj];
+                            let jit = [
+                                0.5 + (rng.next() - 0.5) * sj,
+                                0.5 + (rng.next() - 0.5) * sj,
+                                0.5 + (rng.next() - 0.5) * sj,
+                            ];
                             if !keep {
                                 continue;
                             }
@@ -150,7 +175,11 @@ pub fn seed_points(cfg: &LiquidConfig, rng: u64, lo: [f32; 3], hi: [f32; 3], spe
                             if (0..3).any(|a| p[a] < lo[a] || p[a] > hi[a]) || !inside(p) {
                                 continue;
                             }
-                            if cfg.colliders.iter().any(|c| shape_sdf(&c.shape, p) < margin) {
+                            if cfg
+                                .colliders
+                                .iter()
+                                .any(|c| shape_sdf(&c.shape, p) < margin)
+                            {
                                 continue;
                             }
                             out.push([p[0], p[1], p[2], species as f32]);
@@ -167,12 +196,25 @@ impl LiquidSystem {
     /// A liquid with its own compiled kernels and the solver's shared ones (standalone).
     #[cfg(feature = "standalone")]
     pub fn new(gpu: &Arc<Gpu>, cfg: LiquidConfig) -> LiquidSystem {
-        Self::with_pipes(gpu, &nf_solver::kernels::Pipes::shared(gpu), &Pipes::new(gpu), cfg)
+        Self::with_pipes(
+            gpu,
+            &nf_solver::kernels::Pipes::shared(gpu),
+            &Pipes::new(gpu),
+            cfg,
+        )
     }
 
     /// A liquid recording with already compiled kernels: the solver's (the projection) and the liquid's.
-    pub fn with_pipes(gpu: &Arc<Gpu>, solver: &Arc<nf_solver::kernels::Pipes>, pipes: &Arc<Pipes>, cfg: LiquidConfig) -> LiquidSystem {
-        assert!(!cfg.species.is_empty() && cfg.species.len() <= 4, "1..=4 species");
+    pub fn with_pipes(
+        gpu: &Arc<Gpu>,
+        solver: &Arc<nf_solver::kernels::Pipes>,
+        pipes: &Arc<Pipes>,
+        cfg: LiquidConfig,
+    ) -> LiquidSystem {
+        assert!(
+            !cfg.species.is_empty() && cfg.species.len() <= 4,
+            "1..=4 species"
+        );
         assert!(cfg.emitters.len() <= MAX_EMIT);
         let nsub_max = match cfg.substeps {
             Substeps::Fixed(n) => n as usize,
@@ -267,21 +309,49 @@ impl LiquidSystem {
 
     /// Particles on a jittered `k^3` lattice per cell (see [`seed_points`]) wherever `inside` is true. Returns
     /// the number added. Call before stepping.
-    pub fn seed_region(&mut self, lo: [f32; 3], hi: [f32; 3], species: usize, velocity: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> usize {
+    pub fn seed_region(
+        &mut self,
+        lo: [f32; 3],
+        hi: [f32; 3],
+        species: usize,
+        velocity: [f32; 3],
+        inside: impl Fn([f32; 3]) -> bool,
+    ) -> usize {
         let out = seed_points(&self.cfg, self.rng, lo, hi, species, inside);
         self.rng = self.rng.wrapping_add(0x1234_5678_9ABC);
         self.append_points(&out, velocity)
     }
-    pub fn seed_box(&mut self, lo: [f32; 3], hi: [f32; 3], species: usize, velocity: [f32; 3]) -> usize {
+    pub fn seed_box(
+        &mut self,
+        lo: [f32; 3],
+        hi: [f32; 3],
+        species: usize,
+        velocity: [f32; 3],
+    ) -> usize {
         self.seed_region(lo, hi, species, velocity, |_| true)
     }
-    pub fn seed_sphere(&mut self, c: [f32; 3], r: f32, species: usize, velocity: [f32; 3]) -> usize {
+    pub fn seed_sphere(
+        &mut self,
+        c: [f32; 3],
+        r: f32,
+        species: usize,
+        velocity: [f32; 3],
+    ) -> usize {
         let lo = [c[0] - r, c[1] - r, c[2] - r];
         let hi = [c[0] + r, c[1] + r, c[2] + r];
-        self.seed_region(lo, hi, species, velocity, move |p| (0..3).map(|a| (p[a] - c[a]).powi(2)).sum::<f32>() <= r * r)
+        self.seed_region(lo, hi, species, velocity, move |p| {
+            (0..3).map(|a| (p[a] - c[a]).powi(2)).sum::<f32>() <= r * r
+        })
     }
     /// Seed where `f(p) < 0` inside the box `lo..hi`.
-    pub fn seed_sdf(&mut self, lo: [f32; 3], hi: [f32; 3], species: usize, velocity: [f32; 3], f: impl Fn([f32; 3]) -> f32) -> usize {
+    pub fn seed_sdf(
+        &mut self,
+        lo: [f32; 3],
+        hi: [f32; 3],
+        species: usize,
+        velocity: [f32; 3],
+        f: impl Fn([f32; 3]) -> f32,
+    ) -> usize {
         self.seed_region(lo, hi, species, velocity, move |p| f(p) < 0.0)
     }
     /// Add particles (`xyz`, species in `w`) with one velocity after the used slots; returns how many fit. One
@@ -293,9 +363,13 @@ impl LiquidSystem {
             return 0;
         }
         let off = self.slots as u64 * 16;
-        self.gpu.queue.write_buffer(&self.pos, off, bytemuck::cast_slice(ps));
+        self.gpu
+            .queue
+            .write_buffer(&self.pos, off, bytemuck::cast_slice(ps));
         let v = vec![[velocity[0], velocity[1], velocity[2], 0.0f32]; ps.len()];
-        self.gpu.queue.write_buffer(&self.vel, off, bytemuck::cast_slice(&v));
+        self.gpu
+            .queue
+            .write_buffer(&self.vel, off, bytemuck::cast_slice(&v));
         let start = self.fresh.map_or(self.slots, |(s, _)| s);
         self.slots += ps.len() as u32;
         self.fresh = Some((start, self.slots));
@@ -309,7 +383,9 @@ impl LiquidSystem {
     /// recorded step. A host that writes the colliders on the GPU uses [`LiquidSystem::colliders`] instead.
     pub fn set_colliders(&mut self, colliders: &[Collider]) {
         self.cfg.colliders.clear();
-        self.cfg.colliders.extend_from_slice(&colliders[..colliders.len().min(self.colliders.capacity() as usize)]);
+        self.cfg.colliders.extend_from_slice(
+            &colliders[..colliders.len().min(self.colliders.capacity() as usize)],
+        );
         self.colliders.upload(&self.cfg.colliders);
     }
     /// The collider table: a host that writes the records on the GPU (the frame's colliders, mapped into this
@@ -328,7 +404,9 @@ impl LiquidSystem {
     /// Replace the emitters (at most 16; an emitter's fractional particle count restarts at 0).
     pub fn set_emitters(&mut self, emitters: &[LiquidEmitter]) {
         self.cfg.emitters.clear();
-        self.cfg.emitters.extend_from_slice(&emitters[..emitters.len().min(MAX_EMIT)]);
+        self.cfg
+            .emitters
+            .extend_from_slice(&emitters[..emitters.len().min(MAX_EMIT)]);
         self.emit_acc.clear();
         self.emit_acc.resize(self.cfg.emitters.len(), 0.0);
     }
@@ -391,7 +469,10 @@ impl LiquidSystem {
     /// [`LiquidSystem::begin_submit`]). Never waits on the GPU (`Substeps::Adaptive` uses a speed read one or
     /// more steps old, plus what gravity adds in one step).
     pub fn encode_step<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32) {
-        assert!(self.in_submit < MAX_STEPS_PER_SUBMIT, "at most {MAX_STEPS_PER_SUBMIT} liquid steps per submission");
+        assert!(
+            self.in_submit < MAX_STEPS_PER_SUBMIT,
+            "at most {MAX_STEPS_PER_SUBMIT} liquid steps per submission"
+        );
         let nsub = self.substep_count(dt);
         self.last_substeps = nsub;
         let dts = dt / nsub as f32;
@@ -442,7 +523,9 @@ impl LiquidSystem {
     /// Particles appended since the last step that start within the collider margin of a collider are dropped
     /// (one dispatch over the appended slots, once).
     fn encode_cull_fresh<E: Encoder + ?Sized>(&mut self, enc: &mut E) {
-        let Some((start, end)) = self.fresh.take() else { return };
+        let Some((start, end)) = self.fresh.take() else {
+            return;
+        };
         if end <= start {
             return;
         }
@@ -455,7 +538,17 @@ impl LiquidSystem {
             f: [dx, 1.0 / dx, 0.0, 0.0],
             g: [self.cfg.collider_margin * dx, 0.0, 0.0, 0.0],
         };
-        rec.dispatch("cull_fill", &[&self.pos, &self.vel, self.colliders.buffer(), self.colliders.mask_buffer()], p, pgroups(end - start));
+        rec.dispatch(
+            "cull_fill",
+            &[
+                &self.pos,
+                &self.vel,
+                self.colliders.buffer(),
+                self.colliders.mask_buffer(),
+            ],
+            p,
+            pgroups(end - start),
+        );
     }
 
     /// The emitter table.
@@ -464,7 +557,9 @@ impl LiquidSystem {
         es.clear();
         es.extend(self.cfg.emitters.iter().map(pack_emitter));
         if !es.is_empty() {
-            self.gpu.queue.write_buffer(&self.emits, 0, bytemuck::cast_slice(es));
+            self.gpu
+                .queue
+                .write_buffer(&self.emits, 0, bytemuck::cast_slice(es));
         }
     }
 
@@ -488,7 +583,12 @@ impl LiquidSystem {
         }
     }
 
-    fn encode_substep<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, spawns: &[(u32, u32, u32)]) {
+    fn encode_substep<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        dt: f32,
+        spawns: &[(u32, u32, u32)],
+    ) {
         self.encode_p2g(enc, dt, spawns);
         self.encode_grid(enc, dt);
         self.encode_visc(enc, dt);
@@ -496,16 +596,30 @@ impl LiquidSystem {
         self.encode_g2p(enc, dt);
     }
 
-    fn encode_p2g<E: Encoder + ?Sized>(&mut self, enc: &mut E, dt: f32, spawns: &[(u32, u32, u32)]) {
-        for b in [&self.un, &self.vn, &self.wn, &self.uw, &self.vw, &self.ww, &self.dens, &self.occ] {
+    fn encode_p2g<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        dt: f32,
+        spawns: &[(u32, u32, u32)],
+    ) {
+        for b in [
+            &self.un, &self.vn, &self.wn, &self.uw, &self.vw, &self.ww, &self.dens, &self.occ,
+        ] {
             enc.clear_buffer(b, 0, None);
         }
         let dims = self.cfg.dims;
         let dx = self.cfg.dx;
-        let seed = (self.steps as u32).wrapping_mul(7919).wrapping_add(self.rng as u32);
+        let seed = (self.steps as u32)
+            .wrapping_mul(7919)
+            .wrapping_add(self.rng as u32);
         let mut rec = Rec::new(&mut self.ctx, enc);
         for &(e, head, n) in spawns {
-            let p = Params { d: [n, head, self.capacity, e], a: [seed.wrapping_add(e), 0, 0, 0], f: [dt, 0.0, 0.0, 0.0], ..Default::default() };
+            let p = Params {
+                d: [n, head, self.capacity, e],
+                a: [seed.wrapping_add(e), 0, 0, 0],
+                f: [dt, 0.0, 0.0, 0.0],
+                ..Default::default()
+            };
             rec.dispatch("spawn", &[&self.pos, &self.vel, &self.emits], p, pgroups(n));
         }
         let mut p = pd(dims);
@@ -513,7 +627,10 @@ impl LiquidSystem {
         p.f = [dx, 1.0 / dx, 0.0, 0.0];
         rec.dispatch(
             "p2g",
-            &[&self.pos, &self.vel, &self.un, &self.vn, &self.wn, &self.uw, &self.vw, &self.ww, &self.dens, &self.occ],
+            &[
+                &self.pos, &self.vel, &self.un, &self.vn, &self.wn, &self.uw, &self.vw, &self.ww,
+                &self.dens, &self.occ,
+            ],
             p,
             pgroups(self.slots),
         );
@@ -526,38 +643,89 @@ impl LiquidSystem {
         let node = groups3([dims[0] + 1, dims[1] + 1, dims[2] + 1]);
         let cell = groups3(dims);
         let mut rec = Rec::new(&mut self.ctx, enc);
-        let base = |a: [u32; 4], f: [f32; 4]| Params { d: [dims[0], dims[1], dims[2], 0], a, f, g: [0.0; 4] };
+        let base = |a: [u32; 4], f: [f32; 4]| Params {
+            d: [dims[0], dims[1], dims[2], 0],
+            a,
+            f,
+            g: [0.0; 4],
+        };
         rec.dispatch(
             "normalize",
-            &[&self.un, &self.vn, &self.wn, &self.uw, &self.vw, &self.ww, &self.g.u, &self.g.v, &self.g.w, &self.mu, &self.mv, &self.mw],
+            &[
+                &self.un, &self.vn, &self.wn, &self.uw, &self.vw, &self.ww, &self.g.u, &self.g.v,
+                &self.g.w, &self.mu, &self.mv, &self.mw,
+            ],
             base([0; 4], [dx, 1.0 / dx, 0.0, 0.0]),
             node,
         );
         let ppc = self.cfg.particles_per_cell as f32;
         rec.dispatch(
             "cells",
-            &[&self.occ, &self.dens, colls, &self.g.label, &self.g.solid, &self.rho, &self.nu, &self.cn, &self.sp, cmask],
+            &[
+                &self.occ,
+                &self.dens,
+                colls,
+                &self.g.label,
+                &self.g.solid,
+                &self.rho,
+                &self.nu,
+                &self.cn,
+                &self.sp,
+                cmask,
+            ],
             base([0; 4], [dx, 1.0 / dx, ppc, self.cfg.rho_ref()]),
             cell,
         );
         if self.cfg.density_correction > 0.0 {
-            rec.dispatch("push", &[&self.cn, &self.g.label, &self.push], base([0; 4], [dx, 1.0 / dx, self.cfg.density_threshold, 0.0]), cell);
+            rec.dispatch(
+                "push",
+                &[&self.cn, &self.g.label, &self.push],
+                base([0; 4], [dx, 1.0 / dx, self.cfg.density_threshold, 0.0]),
+                cell,
+            );
         }
         for k in 1..=self.cfg.extrapolation_layers {
             rec.dispatch(
                 "extrap",
-                &[&self.g.label, &self.mu, &self.mv, &self.mw, &self.g.u, &self.g.v, &self.g.w],
+                &[
+                    &self.g.label,
+                    &self.mu,
+                    &self.mv,
+                    &self.mw,
+                    &self.g.u,
+                    &self.g.v,
+                    &self.g.w,
+                ],
                 base([k, 0, 0, 0], [dx, 1.0 / dx, 0.0, 0.0]),
                 node,
             );
         }
-        let mut p = base([self.cfg.boundaries.mask(), 0, 0, 0], [dx, 1.0 / dx, dt, self.cfg.rho_ref()]);
-        p.g = [self.cfg.gravity[0], self.cfg.gravity[1], self.cfg.gravity[2], 0.0];
+        let mut p = base(
+            [self.cfg.boundaries.mask(), 0, 0, 0],
+            [dx, 1.0 / dx, dt, self.cfg.rho_ref()],
+        );
+        p.g = [
+            self.cfg.gravity[0],
+            self.cfg.gravity[1],
+            self.cfg.gravity[2],
+            0.0,
+        ];
         rec.dispatch(
             "faces",
             &[
-                &self.g.label, &self.g.solid, &self.rho, colls, &self.g.u, &self.g.v, &self.g.w, &self.uo, &self.vo, &self.wo,
-                &self.g.bx, &self.g.by, &self.g.bz,
+                &self.g.label,
+                &self.g.solid,
+                &self.rho,
+                colls,
+                &self.g.u,
+                &self.g.v,
+                &self.g.w,
+                &self.uo,
+                &self.vo,
+                &self.wo,
+                &self.g.bx,
+                &self.g.by,
+                &self.g.bz,
             ],
             p,
             node,
@@ -585,13 +753,34 @@ impl LiquidSystem {
         p.f = [dx, 1.0 / dx, dt / (dx * dx), 0.0];
         for it in 0..iters {
             let (a, b) = if it % 2 == 0 {
-                ([&self.g.u, &self.g.v, &self.g.w], [&self.u2, &self.v2, &self.w2])
+                (
+                    [&self.g.u, &self.g.v, &self.g.w],
+                    [&self.u2, &self.v2, &self.w2],
+                )
             } else {
-                ([&self.u2, &self.v2, &self.w2], [&self.g.u, &self.g.v, &self.g.w])
+                (
+                    [&self.u2, &self.v2, &self.w2],
+                    [&self.g.u, &self.g.v, &self.g.w],
+                )
             };
             rec.dispatch(
                 "visc",
-                &[&self.ru, &self.rv, &self.rw, a[0], a[1], a[2], b[0], b[1], b[2], &self.g.bx, &self.g.by, &self.g.bz, &self.nu, &self.g.label],
+                &[
+                    &self.ru,
+                    &self.rv,
+                    &self.rw,
+                    a[0],
+                    a[1],
+                    a[2],
+                    b[0],
+                    b[1],
+                    b[2],
+                    &self.g.bx,
+                    &self.g.by,
+                    &self.g.bz,
+                    &self.nu,
+                    &self.g.label,
+                ],
                 p,
                 node,
             );
@@ -606,11 +795,30 @@ impl LiquidSystem {
             d: [dims[0], dims[1], dims[2], 0],
             a: [self.slots, 0, 0, self.cfg.boundaries.mask()],
             f: [dx, 1.0 / dx, self.cfg.flip_ratio, dt],
-            g: [self.cfg.collider_margin * dx, self.cfg.friction, self.cfg.max_speed, self.cfg.density_correction * dx],
+            g: [
+                self.cfg.collider_margin * dx,
+                self.cfg.friction,
+                self.cfg.max_speed,
+                self.cfg.density_correction * dx,
+            ],
         };
         rec.dispatch(
             "g2p",
-            &[&self.pos, &self.vel, &self.g.u, &self.g.v, &self.g.w, &self.uo, &self.vo, &self.wo, &self.push, &self.g.label, self.colliders.buffer(), &self.maxs, self.colliders.mask_buffer()],
+            &[
+                &self.pos,
+                &self.vel,
+                &self.g.u,
+                &self.g.v,
+                &self.g.w,
+                &self.uo,
+                &self.vo,
+                &self.wo,
+                &self.push,
+                &self.g.label,
+                self.colliders.buffer(),
+                &self.maxs,
+                self.colliders.mask_buffer(),
+            ],
             p,
             pgroups(self.slots),
         );
@@ -652,7 +860,10 @@ impl LiquidSystem {
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         self.begin_submit();
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        let mut timer = self.timer.take().unwrap_or_else(|| nf_core::GpuTimer::new(&self.gpu, 4));
+        let mut timer = self
+            .timer
+            .take()
+            .unwrap_or_else(|| nf_core::GpuTimer::new(&self.gpu, 4));
         timer.reset();
         timer.mark(&mut enc);
         self.encode_step(&mut enc, dt);
@@ -702,7 +913,10 @@ impl LiquidSystem {
     pub fn time_stages(&mut self, dt: f32, reps: u32) -> StageTimes {
         use std::time::Instant;
         self.upload_emitters();
-        let mut out = StageTimes { particles: self.slots, ..Default::default() };
+        let mut out = StageTimes {
+            particles: self.slots,
+            ..Default::default()
+        };
         let mut total = 0.0;
         for st in 0u8..5 {
             let mut samples = vec![];
@@ -736,7 +950,10 @@ impl LiquidSystem {
     pub fn time_stages_gpu(&mut self, dt: f32, reps: u32) -> StageTimes {
         self.upload_emitters();
         let mut timer = nf_core::GpuTimer::new(&self.gpu, 2);
-        let mut out = StageTimes { particles: self.slots, ..Default::default() };
+        let mut out = StageTimes {
+            particles: self.slots,
+            ..Default::default()
+        };
         let mut total = 0.0;
         for st in 0u8..5 {
             let mut samples = vec![];
@@ -775,7 +992,11 @@ pub fn volume_of(ps: &[[f32; 4]], dims: [u32; 3], dx: f32, ppc: u32) -> f64 {
             continue;
         }
         let s = [p[0] / dx - 0.5, p[1] / dx - 0.5, p[2] / dx - 0.5];
-        let b = [s[0].floor() as i32, s[1].floor() as i32, s[2].floor() as i32];
+        let b = [
+            s[0].floor() as i32,
+            s[1].floor() as i32,
+            s[2].floor() as i32,
+        ];
         let f = [s[0] - b[0] as f32, s[1] - b[1] as f32, s[2] - b[2] as f32];
         for c in 0..8 {
             let o = [c & 1, (c >> 1) & 1, (c >> 2) & 1];
@@ -783,10 +1004,14 @@ pub fn volume_of(ps: &[[f32; 4]], dims: [u32; 3], dx: f32, ppc: u32) -> f64 {
             if q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= nx || q[1] >= ny || q[2] >= nz {
                 continue;
             }
-            let wt: f32 = (0..3).map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] }).product();
+            let wt: f32 = (0..3)
+                .map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] })
+                .product();
             w[(q[0] + nx * (q[1] + ny * q[2])) as usize] += wt;
         }
     }
     let cell = (dx as f64).powi(3);
-    w.iter().map(|&x| (x as f64 / ppc as f64).min(1.0) * cell).sum()
+    w.iter()
+        .map(|&x| (x as f64 / ppc as f64).min(1.0) * cell)
+        .sum()
 }

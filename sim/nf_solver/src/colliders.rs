@@ -52,17 +52,31 @@ fn mask_groups(count: u32, tiles: u32) -> u32 {
 impl ColliderTable {
     /// A table for a grid of `dims` cells of `dx` metres holding up to `capacity` colliders (rounded up to a
     /// multiple of 32, at least 32).
-    pub fn new(gpu: &Arc<Gpu>, pipes: &Arc<Pipes>, dims: [u32; 3], dx: f32, capacity: u32) -> ColliderTable {
+    pub fn new(
+        gpu: &Arc<Gpu>,
+        pipes: &Arc<Pipes>,
+        dims: [u32; 3],
+        dx: f32,
+        capacity: u32,
+    ) -> ColliderTable {
         let capacity = capacity.max(1).next_multiple_of(32);
         let words = capacity / 32;
         let tiles = dims.map(|d| d.div_ceil(8)).iter().product::<u32>();
-        assert!(mask_groups(capacity, tiles) <= 65535, "collider table too large for the grid");
-        let records = gpu.storage("colliders", (capacity as u64 + 1) * std::mem::size_of::<ColliderRecord>() as u64);
+        assert!(
+            mask_groups(capacity, tiles) <= 65535,
+            "collider table too large for the grid"
+        );
+        let records = gpu.storage(
+            "colliders",
+            (capacity as u64 + 1) * std::mem::size_of::<ColliderRecord>() as u64,
+        );
         let mask = gpu.storage("collider tile mask", tiles as u64 * words as u64 * 4);
         let args = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("collider mask args"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut t = ColliderTable {
@@ -115,16 +129,23 @@ impl ColliderTable {
         let colliders = &colliders[..colliders.len().min(self.capacity as usize)];
         self.cpu = true;
         self.scratch.clear();
-        self.scratch.push(ColliderRecord::header(colliders.len() as u32));
+        self.scratch
+            .push(ColliderRecord::header(colliders.len() as u32));
         self.scratch.extend(colliders.iter().map(Collider::record));
         self.kinematic = colliders.iter().any(|c| c.kinematic);
         self.pending_dt = 0.0;
         if self.uploaded.as_ref() == Some(&self.scratch) {
             return;
         }
-        self.ctx.gpu.queue.write_buffer(&self.records, 0, bytemuck::cast_slice(&self.scratch));
+        self.ctx
+            .gpu
+            .queue
+            .write_buffer(&self.records, 0, bytemuck::cast_slice(&self.scratch));
         let groups = mask_groups(colliders.len() as u32, self.tiles());
-        self.ctx.gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(&[groups, 1, 1, 0]));
+        self.ctx
+            .gpu
+            .queue
+            .write_buffer(&self.args, 0, bytemuck::cast_slice(&[groups, 1, 1, 0]));
         self.uploaded = Some(self.scratch.clone());
         self.built = None;
     }
@@ -169,10 +190,17 @@ impl ColliderTable {
         {
             let mut rec = Rec::new(&mut self.ctx, enc);
             if moved {
-                let p = Params { f: [self.pending_dt, 0.0, 0.0, 0.0], ..Default::default() };
+                let p = Params {
+                    f: [self.pending_dt, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                };
                 rec.dispatch("coll_advance", &[&self.records], p, groups1(self.capacity));
             }
-            let p = Params { d: [self.dims[0], self.dims[1], self.dims[2], 0], f: [self.dx, margin, 0.0, 0.0], ..Default::default() };
+            let p = Params {
+                d: [self.dims[0], self.dims[1], self.dims[2], 0],
+                f: [self.dx, margin, 0.0, 0.0],
+                ..Default::default()
+            };
             rec.dispatch_indirect("coll_mask", &[&self.records, &self.mask], p, &self.args, 0);
         }
         if moved {

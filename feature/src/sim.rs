@@ -39,16 +39,16 @@
 use std::sync::{Arc, OnceLock};
 
 use glam::{Mat3, Vec3};
-use helio_core::BufferHandle;
 use helio_core::compile::Compiling;
+use helio_core::BufferHandle;
 use helio_core::{CommandRecorder, ComputeCmds};
 use nf_core::{ComputeRecorder, Encoder, Gpu};
 use nf_liquid as liquid;
 use nf_solver as solver;
 
 use crate::{
-    NeuralFluidsSettings, NeuralFluidsSimRow, NeuralFluidsVolumeRow,
-    LIQUID_SHAPE_KEY, MAX_SIM_VOLUMES, SIMULATED_SHAPE_KEY,
+    NeuralFluidsSettings, NeuralFluidsSimRow, NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY,
+    MAX_SIM_VOLUMES, SIMULATED_SHAPE_KEY,
 };
 
 /// Colliders one simulated volume's solver holds: the gather keeps the
@@ -62,7 +62,10 @@ pub const SIM_COLLIDERS: u32 = 256;
 /// The solver's collider record (`nf_solver::ColliderRecord`), included by the
 /// gather.
 pub const SOLVER_COLLIDER_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::shader::ShaderSnippet::new("//!use nf_solver_colliders", solver::kernels::COLLIDER_WGSL);
+    helio_core::shader::ShaderSnippet::new(
+        "//!use nf_solver_colliders",
+        solver::kernels::COLLIDER_WGSL,
+    );
 
 /// The band texture's format (the march samples its `r`).
 pub const BAND_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -112,7 +115,11 @@ struct FluidKernels {
 /// The snippets the collider gather reads: the frame's collision contract,
 /// the volume row and the solver's record.
 pub fn gather_snippets() -> [helio_core::shader::ShaderSnippet; 3] {
-    [helio_frame_api::collision::SNIPPET, crate::VOLUME_ROW_SNIPPET, SOLVER_COLLIDER_SNIPPET]
+    [
+        helio_frame_api::collision::SNIPPET,
+        crate::VOLUME_ROW_SNIPPET,
+        SOLVER_COLLIDER_SNIPPET,
+    ]
 }
 
 fn build_gather(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
@@ -325,7 +332,10 @@ impl Build {
         let half = Vec3::from_slice(&row.extent[..3]).max(Vec3::splat(1e-3));
         let side = settings.sim_side.clamp(8, 256);
         let dx = 2.0 * half.max_element() / side as f32;
-        let dims = (2.0 * half / dx).round().as_uvec3().max(glam::UVec3::splat(8));
+        let dims = (2.0 * half / dx)
+            .round()
+            .as_uvec3()
+            .max(glam::UVec3::splat(8));
         Build {
             kind,
             dims: dims.to_array(),
@@ -339,7 +349,11 @@ impl Build {
     }
 
     fn size(&self) -> Vec3 {
-        Vec3::new(self.dims[0] as f32, self.dims[1] as f32, self.dims[2] as f32) * self.dx
+        Vec3::new(
+            self.dims[0] as f32,
+            self.dims[1] as f32,
+            self.dims[2] as f32,
+        ) * self.dx
     }
 
     /// A point of the box's `[-1, 1]^3` in grid metres.
@@ -576,9 +590,9 @@ impl Simulations {
         }
         // Kernels: the solver's (and the band's) for any volume, the liquid's
         // once one is a liquid.
-        let fluid = self
-            .fluid
-            .get_or_insert_with(|| Compiling::start(device, "Neural Fluids Solver", build_fluid_kernels));
+        let fluid = self.fluid.get_or_insert_with(|| {
+            Compiling::start(device, "Neural Fluids Solver", build_fluid_kernels)
+        });
         let any_liquid = (0..max).any(|i| wanted(i).is_some_and(|(k, _)| k == Kind::Liquid));
         if any_liquid && self.liquid.is_none() {
             self.liquid = Some(Compiling::start(device, "Neural Fluids Liquid", |device| {
@@ -590,7 +604,12 @@ impl Simulations {
         };
         let solver_pipes = kernels.solver.clone();
         let liquid_pipes = self.liquid.as_ref().and_then(|c| c.ready()).cloned();
-        self.ensure_band(device, queue, settings.sim_side.clamp(8, 256), highest as u32 + 1);
+        self.ensure_band(
+            device,
+            queue,
+            settings.sim_side.clamp(8, 256),
+            highest as u32 + 1,
+        );
 
         for i in 0..max {
             let want = wanted(i).map(|(kind, row)| (Build::new(kind, row, settings), row));
@@ -617,7 +636,16 @@ impl Simulations {
             };
             let made = {
                 let _owner = helio_core::vram::scope("simulation");
-                Volume::new(device, queue, &solver_pipes, pipes.as_ref(), build, row, i as u32, settings)
+                Volume::new(
+                    device,
+                    queue,
+                    &solver_pipes,
+                    pipes.as_ref(),
+                    build,
+                    row,
+                    i as u32,
+                    settings,
+                )
             };
             let others: u64 = self.volumes.iter().flatten().map(|v| v.bytes).sum();
             if others + made.bytes > settings.sim_memory_bytes {
@@ -663,7 +691,11 @@ impl Simulations {
     /// The band texture for `side` texels per side and at least `bands`
     /// bands; remade (every band rewritten) when it does not fit.
     fn ensure_band(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, side: u32, bands: u32) {
-        if self.band.as_ref().is_some_and(|b| b.side == side && b.bands >= bands) {
+        if self
+            .band
+            .as_ref()
+            .is_some_and(|b| b.side == side && b.bands >= bands)
+        {
             return;
         }
         let Some(kernels) = self.fluid.as_ref().and_then(Compiling::ready) else {
@@ -746,7 +778,11 @@ impl Simulations {
             })
         });
         let placed = colliders.map_or(&*no_colliders, |h| &h.buffer);
-        let versions = (rows.epoch, rows.content_generation, colliders.map(|h| (h.epoch, h.content_generation)));
+        let versions = (
+            rows.epoch,
+            rows.content_generation,
+            colliders.map(|h| (h.epoch, h.content_generation)),
+        );
         let side = band.side;
         for (i, slot) in self.volumes.iter_mut().enumerate() {
             let Some(v) = slot else { continue };
@@ -787,7 +823,13 @@ impl Simulations {
             }
             if v.group.is_none() {
                 let field = source.as_ref().unwrap_or(v.solver.density());
-                v.group = Some(band_group(device, &kernels.band_layout, &v.params, field, &band.view));
+                v.group = Some(band_group(
+                    device,
+                    &kernels.band_layout,
+                    &v.params,
+                    field,
+                    &band.view,
+                ));
                 let (scale, max) = match v.build.kind {
                     Kind::Gas => (1.0, GAS_MAX),
                     Kind::Liquid => (1.0, LIQUID_MAX),
@@ -804,7 +846,12 @@ impl Simulations {
                     }),
                 );
             }
-            dispatch_band(cmds, &kernels.band_pipeline, v.group.as_ref().expect("made above"), side);
+            dispatch_band(
+                cmds,
+                &kernels.band_pipeline,
+                v.group.as_ref().expect("made above"),
+                side,
+            );
             v.written = true;
             band.stale[i] = false;
         }
@@ -965,7 +1012,8 @@ impl Volume {
                         species: Some(0),
                         fraction: 1.0,
                         rate: sim.emitter_velocity[3].max(0.0),
-                        velocity: (emitter_velocity.length() > 0.0).then_some(emitter_velocity.to_array()),
+                        velocity: (emitter_velocity.length() > 0.0)
+                            .then_some(emitter_velocity.to_array()),
                     }];
                 }
                 let system = solver::FluidSystem::with_pipes(&gpu, solver_pipes, cfg);
@@ -977,7 +1025,11 @@ impl Volume {
                         (0..n)
                             .map(|c| {
                                 let y = (c as u32 / dims[0]) % dims[1];
-                                if y < top { [1.0, 0.0, 0.0, 0.0] } else { [0.0; 4] }
+                                if y < top {
+                                    [1.0, 0.0, 0.0, 0.0]
+                                } else {
+                                    [0.0; 4]
+                                }
                             })
                             .collect()
                     })
@@ -989,7 +1041,11 @@ impl Volume {
                 let mut cfg = liquid::LiquidConfig::new(build.dims, build.dx)
                     .with_quality(liquid_level(build.quality));
                 cfg.max_colliders = SIM_COLLIDERS;
-                cfg.species[0].density = if sim.medium[0] > 0.0 { sim.medium[0] } else { 1000.0 };
+                cfg.species[0].density = if sim.medium[0] > 0.0 {
+                    sim.medium[0]
+                } else {
+                    1000.0
+                };
                 cfg.species[0].viscosity = sim.medium[1].max(0.0);
                 if let Some(p) = build.projection {
                     cfg.projection = p;
@@ -1000,8 +1056,9 @@ impl Volume {
                 cfg.boundaries = boundaries;
                 let ppc = cfg.particles_per_cell;
                 // Room for the fill and what the emitter adds, within 8 M.
-                cfg.capacity = ((build.cells() as f64 * ppc as f64 * (fill as f64 + 0.25).clamp(0.5, 1.0))
-                    as u64)
+                cfg.capacity = ((build.cells() as f64
+                    * ppc as f64
+                    * (fill as f64 + 0.25).clamp(0.5, 1.0)) as u64)
                     .min(8_000_000) as u32;
                 let speed = emitter_velocity.length();
                 if emitter_radius > 0.0 && speed > 0.0 {
@@ -1035,7 +1092,9 @@ impl Volume {
         let mut clock = solver::SimClock::new(solver::SimRate {
             hz: settings.sim_rate_hz.max(1.0),
         });
-        clock.max_steps = settings.sim_max_steps.clamp(1, liquid::MAX_STEPS_PER_SUBMIT as u32);
+        clock.max_steps = settings
+            .sim_max_steps
+            .clamp(1, liquid::MAX_STEPS_PER_SUBMIT as u32);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Neural Fluids Band Params"),
             size: std::mem::size_of::<BandParams>() as u64,
@@ -1109,11 +1168,26 @@ impl Volume {
                 label: Some("Neural Fluids Colliders"),
                 layout: &kernels.gather_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.gather_params.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: rows.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: placed.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: table.buffer().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: table.mask_args().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.gather_params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: rows.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: placed.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: table.buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: table.mask_args().as_entire_binding(),
+                    },
                 ],
             });
             self.gather_group = Some((group, rows.clone(), placed.clone()));

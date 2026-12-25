@@ -16,8 +16,8 @@ use helio_core::{
     SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::air_light;
-use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::collision::{shape, PlacedCollider};
+use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_FRAME_BYTES};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media::{LayerRows, Media};
@@ -28,8 +28,8 @@ use helio_light_api::{GpuLight, LightType, SCENE_LIGHTS};
 use helio_pass_neural_fluids::rays::NeuralFluidsRaysPass;
 use helio_pass_neural_fluids::{
     NeuralFluidsDensityPass, NeuralFluidsPass, NeuralFluidsSettings, NeuralFluidsSimRow,
-    NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_OBSTACLE_ROWS,
-    NEURAL_FLUIDS_VOLUME_ROWS, NEURAL_FLUIDS_VOLUMES, SIMULATED_SHAPE_KEY,
+    NeuralFluidsVolumeRow, LIQUID_SHAPE_KEY, NEURAL_FLUIDS_OBSTACLE_ROWS, NEURAL_FLUIDS_VOLUMES,
+    NEURAL_FLUIDS_VOLUME_ROWS, SIMULATED_SHAPE_KEY,
 };
 
 const WIDTH: u32 = 320;
@@ -136,7 +136,12 @@ impl RenderPass for Sky {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.18, g: 0.32, b: 0.55, a: 1.0 }),
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.18,
+                        g: 0.32,
+                        b: 0.55,
+                        a: 1.0,
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -194,8 +199,14 @@ impl RenderPass for ReadHdr {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: self.output.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.output.as_entire_binding(),
+                },
             ],
         });
         let mut cmds = ctx.graphics_cmds();
@@ -404,7 +415,11 @@ impl Atmosphere {
         });
         let mut io = Io::default();
         let frame = io.publish("sky_frame", SKY_FRAME);
-        Self { decls: io.into_ports(), frame, buffer }
+        Self {
+            decls: io.into_ports(),
+            frame,
+            buffer,
+        }
     }
 
     /// What it leaves of a sun `cos_zenith` from straight up.
@@ -480,12 +495,20 @@ impl Sun {
             device,
             "empty",
             EMPTY_SHADER,
-            &[sun_transmittance::SNIPPET, sun_transmittance::WRITER_SNIPPET],
+            &[
+                sun_transmittance::SNIPPET,
+                sun_transmittance::WRITER_SNIPPET,
+            ],
         );
         let empty = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("empty"),
             layout: None,
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs"),
@@ -502,7 +525,14 @@ impl Sun {
         let mut io = Io::default();
         let map = io.publish("map", sun_transmittance::MAP);
         let frame = io.publish("frame", sun_transmittance::FRAME);
-        Self { decls: io.into_ports(), map, frame, maps, toward, empty }
+        Self {
+            decls: io.into_ports(),
+            map,
+            frame,
+            maps,
+            toward,
+            empty,
+        }
     }
 }
 
@@ -529,7 +559,11 @@ impl RenderPass for Sun {
             Vec3::ZERO.extend(near),
             Vec3::ZERO.extend(far),
         ];
-        ctx.queue.write_buffer(&self.maps.frame, sun_transmittance::MAPS_BYTES, bytemuck::cast_slice(&low));
+        ctx.queue.write_buffer(
+            &self.maps.frame,
+            sun_transmittance::MAPS_BYTES,
+            bytemuck::cast_slice(&low),
+        );
         let mut cmds = ctx.graphics_cmds();
         let mut pass = self.maps.draw_low(&mut cmds, "empty");
         pass.set_pipeline(&self.empty);
@@ -571,7 +605,10 @@ impl Walls {
         c[0] + self.dims[0] * (c[1] + self.dims[1] * c[2])
     }
     fn solids(&self) -> usize {
-        self.labels.iter().filter(|&&l| l == nf_solver::SOLID).count()
+        self.labels
+            .iter()
+            .filter(|&&l| l == nf_solver::SOLID)
+            .count()
     }
     /// Every face along `axis` between a solid cell and a free one: its centre
     /// in grid metres and its velocity.
@@ -592,7 +629,10 @@ impl Walls {
                     if solid(lo) != solid(hi) {
                         let mut p = Vec3::new(x as f32, y as f32, z as f32) + 0.5;
                         p[axis] -= 0.5;
-                        out.push((p * self.dx, self.velocity[axis][x + size[0] * (y + size[1] * z)]));
+                        out.push((
+                            p * self.dx,
+                            self.velocity[axis][x + size[0] * (y + size[1] * z)],
+                        ));
                     }
                 }
             }
@@ -606,7 +646,11 @@ impl Walls {
         size[axis] += 1;
         let (mut sum, mut n) = (0.0, 0);
         for (i, &l) in self.labels.iter().enumerate() {
-            let c = [i % self.dims[0], (i / self.dims[0]) % self.dims[1], i / (self.dims[0] * self.dims[1])];
+            let c = [
+                i % self.dims[0],
+                (i / self.dims[0]) % self.dims[1],
+                i / (self.dims[0] * self.dims[1]),
+            ];
             let x = (Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) + 0.5) * self.dx;
             if l != nf_solver::SOLID && (x - p).length() < radius {
                 let mut hi = c;
@@ -659,7 +703,12 @@ impl Rays {
         queue.write_buffer(&buffers.rays, 0, bytemuck::cast_slice(rays));
         let mut io = Io::default();
         let ports = stream.declare_owner(&mut io);
-        Self { decls: io.into_ports(), ports, stream, buffers }
+        Self {
+            decls: io.into_ports(),
+            ports,
+            stream,
+            buffers,
+        }
     }
 }
 
@@ -703,12 +752,25 @@ impl Harness {
         let data = GpuCameraUniforms::new(view, proj, eye, 0.1, 100.0, 0, [0.0; 2], proj);
         let buffer = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
             use wgpu::util::DeviceExt;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage })
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage,
+            })
         };
-        let camera = buffer("camera", bytemuck::cast_slice(&[data; 2]), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+        let camera = buffer(
+            "camera",
+            bytemuck::cast_slice(&[data; 2]),
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::COPY_DST,
+        );
+        let storage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
         let rows = buffer("rows", bytemuck::cast_slice(rows), storage);
-        let obstacles = (!obstacles.is_empty()).then(|| buffer("obstacles", bytemuck::cast_slice(obstacles), storage));
+        let obstacles = (!obstacles.is_empty())
+            .then(|| buffer("obstacles", bytemuck::cast_slice(obstacles), storage));
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("image"),
             size: (WIDTH * HEIGHT * 16) as u64,
@@ -781,18 +843,20 @@ impl Harness {
             }],
             ..Default::default()
         };
-        graph.add_pass(Box::new(helio_pass_media_composite::MediaCompositePass::new(
-            &device,
-            FORMAT,
-            media,
-        )));
+        graph.add_pass(Box::new(
+            helio_pass_media_composite::MediaCompositePass::new(&device, FORMAT, media),
+        ));
         graph.add_pass(Box::new(ReadHdr::new(pipeline, output.clone())));
         graph.lock(WIDTH, HEIGHT);
         let texture = |format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: None,
-                    size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+                    size: wgpu::Extent3d {
+                        width: WIDTH,
+                        height: HEIGHT,
+                        depth_or_array_layers: 1,
+                    },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
@@ -817,7 +881,24 @@ impl Harness {
             projection: SceneBufferProjection::empty(),
             frame: 0,
         };
-        Harness { device, queue, scene, graph, fluids, density: density_handle, target, depth, output, rows, lights, obstacles, obstacles_generation: 1, sun, hits, time: 0.0 }
+        Harness {
+            device,
+            queue,
+            scene,
+            graph,
+            fluids,
+            density: density_handle,
+            target,
+            depth,
+            output,
+            rows,
+            lights,
+            obstacles,
+            obstacles_generation: 1,
+            sun,
+            hits,
+            time: 0.0,
+        }
     }
 
     /// New obstacle rows (as many as the harness was made with), as the join
@@ -825,7 +906,8 @@ impl Harness {
     fn set_obstacles(&mut self, rows: &[PlacedCollider]) {
         let buffer = self.obstacles.as_ref().expect("made with obstacles");
         assert_eq!(buffer.size() as usize, std::mem::size_of_val(rows));
-        self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(rows));
+        self.queue
+            .write_buffer(buffer, 0, bytemuck::cast_slice(rows));
         self.obstacles_generation += 1;
     }
 
@@ -897,7 +979,9 @@ impl Harness {
         self.graph.set_frame_clock(self.time, dt);
         self.graph.set_delta_time(dt);
         self.scene.frame += 1;
-        self.graph.execute(&self.scene, &self.target, &self.depth).expect("frame");
+        self.graph
+            .execute(&self.scene, &self.target, &self.depth)
+            .expect("frame");
         // The host's poll: readbacks and compiles land between frames.
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
@@ -932,7 +1016,10 @@ impl Harness {
             if ready {
                 break;
             }
-            assert!(started.elapsed().as_secs() < 300, "the solver never went live");
+            assert!(
+                started.elapsed().as_secs() < 300,
+                "the solver never went live"
+            );
             self.frame(0.0);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -956,27 +1043,39 @@ impl Harness {
         use wgpu::util::DeviceExt;
         let maps = self.sun.as_ref().expect("made with a sun");
         let eye = Vec3::from_slice(&self.scene.data.position_near[..3]);
-        let points: Vec<[f32; 4]> = points.iter().map(|&p| (p - eye).extend(0.0).to_array()).collect();
-        let points = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&points),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        let points: Vec<[f32; 4]> = points
+            .iter()
+            .map(|&p| (p - eye).extend(0.0).to_array())
+            .collect();
+        let points = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&points),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
         let out = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: points.size(),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let module = helio_core::shader::module_with(&self.device, "probe", PROBE_SHADER, &[sun_transmittance::SNIPPET]);
-        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("probe"),
-            layout: None,
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let module = helio_core::shader::module_with(
+            &self.device,
+            "probe",
+            PROBE_SHADER,
+            &[sun_transmittance::SNIPPET],
+        );
+        let pipeline = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("probe"),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -1012,12 +1111,25 @@ impl Harness {
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             wgpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(SIDE) },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(SIDE),
+                },
             },
-            wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: SIDE },
+            wgpu::Extent3d {
+                width: SIDE,
+                height: SIDE,
+                depth_or_array_layers: SIDE,
+            },
         );
         self.queue.submit([enc.finish()]);
         let data = map(&self.device, &staging);
@@ -1025,7 +1137,11 @@ impl Harness {
         data.chunks_exact(bytes_per_row as usize)
             .flat_map(|row| {
                 let halves: &[u16] = bytemuck::cast_slice(&row[..(SIDE * 8) as usize]);
-                halves.iter().step_by(4).map(|&h| f16_to_f32(h)).collect::<Vec<_>>()
+                halves
+                    .iter()
+                    .step_by(4)
+                    .map(|&h| f16_to_f32(h))
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
@@ -1062,7 +1178,11 @@ impl Harness {
         let mut encoder = png::Encoder::new(file, WIDTH, HEIGHT);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().unwrap().write_image_data(&rgb).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rgb)
+            .unwrap();
         println!("frame: {}", path.display());
         path
     }
@@ -1080,7 +1200,9 @@ fn scratch() -> std::path::PathBuf {
 
 fn map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
     let (tx, rx) = std::sync::mpsc::channel();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
     let out = buffer.slice(..).get_mapped_range().unwrap().to_vec();
@@ -1094,7 +1216,13 @@ fn f16_to_f32(h: u16) -> f32 {
     let frac = (h & 0x3ff) as f32;
     match exp {
         0 => sign * frac * 2f32.powi(-24),
-        31 => if frac == 0.0 { sign * f32::INFINITY } else { f32::NAN },
+        31 => {
+            if frac == 0.0 {
+                sign * f32::INFINITY
+            } else {
+                f32::NAN
+            }
+        }
         e => sign * (1.0 + frac / 1024.0) * 2f32.powi(e - 15),
     }
 }
@@ -1159,7 +1287,12 @@ fn a_light_gas_rises_and_a_heavy_one_sinks() {
     let half = Vec3::splat(1.0);
     let mut heights = Vec::new();
     for (name, density, emitter_y) in [("gas_light", 0.4, -0.6), ("gas_heavy", 2.5, 0.6)] {
-        let rows = [volume(centre, half, SIMULATED_SHAPE_KEY, gas(density, emitter_y))];
+        let rows = [volume(
+            centre,
+            half,
+            SIMULATED_SHAPE_KEY,
+            gas(density, emitter_y),
+        )];
         let mut h = Harness::new(device.clone(), queue.clone(), &rows, &[]);
         h.warm_up();
         let mut trace = Vec::new();
@@ -1171,8 +1304,14 @@ fn a_light_gas_rises_and_a_heavy_one_sinks() {
             }
         }
         h.save_png(name);
-        println!("{name}: the solver holds {:.1} MB at {SIDE}^3", h.density().simulations().bytes() as f64 / (1u64 << 20) as f64);
-        println!("{name}: (mass, centre height) every 30 frames: {trace:?}; emitter at {}", band_height(emitter_y));
+        println!(
+            "{name}: the solver holds {:.1} MB at {SIDE}^3",
+            h.density().simulations().bytes() as f64 / (1u64 << 20) as f64
+        );
+        println!(
+            "{name}: (mass, centre height) every 30 frames: {trace:?}; emitter at {}",
+            band_height(emitter_y)
+        );
         let (mass, height) = *trace.last().unwrap();
         assert!(mass > 10.0, "{name}: the emitter put gas in ({mass})");
         assert!(trace.iter().all(|(m, _)| m.is_finite()));
@@ -1180,8 +1319,14 @@ fn a_light_gas_rises_and_a_heavy_one_sinks() {
     }
     let (light, light_emitter) = heights[0];
     let (heavy, heavy_emitter) = heights[1];
-    assert!(light > light_emitter + 0.1, "the light gas rose from its emitter: {light} vs {light_emitter}");
-    assert!(heavy < heavy_emitter - 0.1, "the heavy gas sank from its emitter: {heavy} vs {heavy_emitter}");
+    assert!(
+        light > light_emitter + 0.1,
+        "the light gas rose from its emitter: {light} vs {light_emitter}"
+    );
+    assert!(
+        heavy < heavy_emitter - 0.1,
+        "the heavy gas sank from its emitter: {heavy} vs {heavy_emitter}"
+    );
 }
 
 #[test]
@@ -1196,7 +1341,10 @@ fn a_liquid_keeps_its_mass_stays_down_and_a_collider_keeps_it_out() {
     let ball_centre = Vec3::new(0.0, 0.5, 0.0);
     let ball_band = Vec3::new(0.5, 0.25, 0.5);
     let mut inside = Vec::new();
-    for (name, obstacles) in [("liquid_pool", vec![]), ("liquid_pool_collider", vec![sphere(ball_centre, 0.3)])] {
+    for (name, obstacles) in [
+        ("liquid_pool", vec![]),
+        ("liquid_pool_collider", vec![sphere(ball_centre, 0.3)]),
+    ] {
         let rows = [volume(centre, half, LIQUID_SHAPE_KEY, pool(0.5))];
         let mut h = Harness::new(device.clone(), queue.clone(), &rows, &obstacles);
         h.warm_up();
@@ -1216,18 +1364,32 @@ fn a_liquid_keeps_its_mass_stays_down_and_a_collider_keeps_it_out() {
         let band = h.band();
         let (mass, height) = mass_and_height(&band);
         let ball = mean_in_ball(&band, ball_band, 0.1);
-        println!("{name}: (mass, centre height): {trace:?}; mean density in the ball's core {ball:.3}");
-        assert!(start_mass > 1000.0, "{name}: the fill arrived ({start_mass})");
+        println!(
+            "{name}: (mass, centre height): {trace:?}; mean density in the ball's core {ball:.3}"
+        );
+        assert!(
+            start_mass > 1000.0,
+            "{name}: the fill arrived ({start_mass})"
+        );
         assert!(
             (mass - start_mass).abs() / start_mass < 0.1,
             "{name}: the liquid kept its mass within 10 %: {start_mass} -> {mass}"
         );
-        assert!(height < 0.35, "{name}: the liquid stays at the bottom (centre at {height})");
+        assert!(
+            height < 0.35,
+            "{name}: the liquid stays at the bottom (centre at {height})"
+        );
         inside.push(ball);
     }
     let (open, blocked) = (inside[0], inside[1]);
-    assert!(open > 0.5, "without the collider the ball's place is liquid ({open})");
-    assert!(blocked < 0.2 * open, "the collider keeps the liquid out ({blocked} vs {open})");
+    assert!(
+        open > 0.5,
+        "without the collider the ball's place is liquid ({open})"
+    );
+    assert!(
+        blocked < 0.2 * open,
+        "the collider keeps the liquid out ({blocked} vs {open})"
+    );
 }
 
 /// The centre of a band's density along `axis` (0..1).
@@ -1239,7 +1401,11 @@ fn centre_along(band: &[f32], axis: usize) -> f64 {
         mass += v as f64;
         moment += v as f64 * (c as f64 + 0.5) / n as f64;
     }
-    if mass > 0.0 { moment / mass } else { 0.0 }
+    if mass > 0.0 {
+        moment / mass
+    } else {
+        0.0
+    }
 }
 
 /// A box turned a quarter turn about the frame's z: its own y axis points
@@ -1285,9 +1451,22 @@ fn a_liquid_column_collapses_under_gravity_in_a_turned_box() {
         (mass - start_mass).abs() / start_mass < 0.1,
         "the liquid kept its mass within 10 %: {start_mass} -> {mass}"
     );
-    assert!((start.0 - 0.5).abs() < 0.05, "the column stands the box's full height at the start ({})", start.0);
-    assert!(end.0 < 0.35, "the column fell along the box's own -x, the frame's down ({})", end.0);
-    assert!(end.1 > start.1 + 0.1, "and spread along its own y ({} -> {})", start.1, end.1);
+    assert!(
+        (start.0 - 0.5).abs() < 0.05,
+        "the column stands the box's full height at the start ({})",
+        start.0
+    );
+    assert!(
+        end.0 < 0.35,
+        "the column fell along the box's own -x, the frame's down ({})",
+        end.0
+    );
+    assert!(
+        end.1 > start.1 + 0.1,
+        "and spread along its own y ({} -> {})",
+        start.1,
+        end.1
+    );
 }
 
 /// The box every collider test simulates: 2 m, centred a metre up.
@@ -1315,7 +1494,12 @@ fn a_sphere_displaces_the_gas_and_its_removal_frees_the_cells() {
         return;
     };
     let ball = sphere(Vec3::new(0.0, 1.1, 0.0), 0.35);
-    let rows = [volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, gas(0.4, -0.7))];
+    let rows = [volume(
+        CENTRE,
+        Vec3::ONE,
+        SIMULATED_SHAPE_KEY,
+        gas(0.4, -0.7),
+    )];
     let mut h = Harness::new(device, queue, &rows, &[ball]);
     h.warm_up();
     for _ in 0..120 {
@@ -1333,13 +1517,21 @@ fn a_sphere_displaces_the_gas_and_its_removal_frees_the_cells() {
     assert!((walls.solids() as f32 / expected - 1.0).abs() < 0.05);
     assert!(inside < 1e-3 && below > 0.1, "{inside} {below}");
     // Nothing changed since the first step: one gather served every step.
-    assert_eq!(h.density().simulations().fields(0).unwrap().gathers, 1, "a still scene gathers once");
+    assert_eq!(
+        h.density().simulations().fields(0).unwrap().gathers,
+        1,
+        "a still scene gathers once"
+    );
 
     h.set_obstacles(&[PlacedCollider::default()]);
     h.frame(1.0 / 60.0);
     settle(&h);
     let walls = h.walls();
-    assert_eq!((walls.count, walls.solids()), (0, 0), "the removed row's cells are free");
+    assert_eq!(
+        (walls.count, walls.solids()),
+        (0, 0),
+        "the removed row's cells are free"
+    );
     assert_eq!(h.density().simulations().fields(0).unwrap().gathers, 2);
     // Free cells take the gas in again.
     for _ in 0..60 {
@@ -1378,19 +1570,31 @@ fn a_moving_sphere_pushes_the_medium_at_its_own_velocity() {
     settle(&h);
     h.save_png("gas_moving_collider");
     let walls = h.walls();
-    let (now, last) = (Vec3::from_slice(&at(frames).centre), Vec3::from_slice(&at(frames - 1).centre));
+    let (now, last) = (
+        Vec3::from_slice(&at(frames).centre),
+        Vec3::from_slice(&at(frames - 1).centre),
+    );
     let centre_delta = (now - last) / dt;
     let faces = walls.wall_faces(0);
-    let worst = faces.iter().map(|(_, v)| (v - centre_delta.x).abs()).fold(0.0, f32::max);
+    let worst = faces
+        .iter()
+        .map(|(_, v)| (v - centre_delta.x).abs())
+        .fold(0.0, f32::max);
     // Grid metres: the box's low corner is (-1, 0, -1).
     let c = now - Vec3::new(-1.0, 0.0, -1.0);
     let ahead = walls.medium(0, c + Vec3::new(0.33, 0.0, 0.0), 0.08);
     let behind = walls.medium(0, c - Vec3::new(0.33, 0.0, 0.0), 0.08);
     println!("moving sphere: {} x faces, worst difference from the centre delta's {:.3} m/s: {worst:.2e}; medium ahead {ahead:.3}, behind {behind:.3}", faces.len(), centre_delta.x);
     assert!(faces.len() > 50 && worst < 1e-3, "{worst}");
-    assert!(ahead > 0.3 && behind > 0.2, "the medium is pushed ahead and drawn in behind ({ahead}, {behind})");
+    assert!(
+        ahead > 0.3 && behind > 0.2,
+        "the medium is pushed ahead and drawn in behind ({ahead}, {behind})"
+    );
     let gathers = h.density().simulations().fields(0).unwrap().gathers;
-    assert!(gathers <= frames as u64 + 1, "at most one gather per changed frame ({gathers})");
+    assert!(
+        gathers <= frames as u64 + 1,
+        "at most one gather per changed frame ({gathers})"
+    );
 }
 
 /// A capsule spinning about a frame axis inside a box turned a quarter turn:
@@ -1434,10 +1638,16 @@ fn a_spinning_capsule_drags_the_medium_in_a_turned_box() {
     }
     // The frame's up is the box's own x; the frame's +x end is at its own -y.
     let end = grid(Vec3::new(0.45, 0.0, 0.0));
-    let (right, left) = (walls.medium(0, c + end, 0.25), walls.medium(0, c - end, 0.25));
+    let (right, left) = (
+        walls.medium(0, c + end, 0.25),
+        walls.medium(0, c - end, 0.25),
+    );
     println!("spinning capsule in a turned box: worst |v - ω×r| {worst:.2e} (largest wall speed {largest:.2}); medium up at the +x end {right:+.3}, at the -x end {left:+.3}");
     assert!(largest > 0.8 && worst < 1e-3, "{worst}");
-    assert!(right > 0.05 && left < -0.05, "the medium turns with the capsule ({right}, {left})");
+    assert!(
+        right > 0.05 && left < -0.05,
+        "the medium turns with the capsule ({right}, {left})"
+    );
     assert!((right + left).abs() < 0.15 * (right - left));
 }
 
@@ -1446,7 +1656,10 @@ fn lattice(n: usize) -> Vec<PlacedCollider> {
     (0..n)
         .map(|i| {
             let p = Vec3::new((i % 8) as f32, ((i / 8) % 8) as f32, (i / 64) as f32);
-            sphere(Vec3::new(-0.875, 0.125, -0.875) + p * Vec3::new(0.25, 0.25, 0.25), 0.07)
+            sphere(
+                Vec3::new(-0.875, 0.125, -0.875) + p * Vec3::new(0.25, 0.25, 0.25),
+                0.07,
+            )
         })
         .collect()
 }
@@ -1482,7 +1695,12 @@ fn every_collider_in_the_box_acts_up_to_the_capacity_in_row_order() {
             let want = if i < kept { i as u32 + 1 } else { 0 };
             assert_eq!(id, want, "{n} colliders: the cell at collider {i}'s centre");
         }
-        println!("{n} colliders in the box ({} rows): {} kept, {} solid cells", rows.len(), walls.count, walls.solids());
+        println!(
+            "{n} colliders in the box ({} rows): {} kept, {} solid cells",
+            rows.len(),
+            walls.count,
+            walls.solids()
+        );
         assert_eq!(walls.count as usize, kept);
     }
 }
@@ -1495,7 +1713,12 @@ fn a_collider_outside_adds_nothing_and_runs_are_identical() {
         eprintln!("no GPU adapter: skipped");
         return;
     };
-    let volumes = [volume(CENTRE, Vec3::ONE, SIMULATED_SHAPE_KEY, gas(0.4, -0.6))];
+    let volumes = [volume(
+        CENTRE,
+        Vec3::ONE,
+        SIMULATED_SHAPE_KEY,
+        gas(0.4, -0.6),
+    )];
     let run = |rows: &dyn Fn(usize) -> Vec<PlacedCollider>| {
         let mut h = Harness::new(device.clone(), queue.clone(), &volumes, &rows(0));
         h.warm_up();
@@ -1511,12 +1734,18 @@ fn a_collider_outside_adds_nothing_and_runs_are_identical() {
     let (none, none_band) = run(&|_| Vec::new());
     let (far, far_band) = run(&|k| vec![sphere(Vec3::new(3.0 + k as f32 * 0.01, 1.0, 0.0), 0.5)]);
     assert_eq!((none.count, far.count, far.solids()), (0, 0, 0));
-    assert!(none.velocity == far.velocity && none_band == far_band, "a collider outside the box adds nothing");
+    assert!(
+        none.velocity == far.velocity && none_band == far_band,
+        "a collider outside the box adds nothing"
+    );
     let moving = |k: usize| {
         (0..20)
             .map(|i| {
                 let a = i as f32 * 0.7 + k as f32 * 0.02;
-                let mut c = sphere(CENTRE + Vec3::new(a.cos(), (i as f32 * 0.31).sin(), a.sin()) * 0.6, 0.1);
+                let mut c = sphere(
+                    CENTRE + Vec3::new(a.cos(), (i as f32 * 0.31).sin(), a.sin()) * 0.6,
+                    0.1,
+                );
                 c.linear_velocity = [-a.sin() * 0.72, 0.0, a.cos() * 0.72, 0.0];
                 c
             })
@@ -1524,9 +1753,15 @@ fn a_collider_outside_adds_nothing_and_runs_are_identical() {
     };
     let (a, a_band) = run(&moving);
     let (b, b_band) = run(&moving);
-    println!("20 moving colliders, two runs: {} solid cells each", a.solids());
+    println!(
+        "20 moving colliders, two runs: {} solid cells each",
+        a.solids()
+    );
     assert_eq!(a.count, 20);
-    assert!(a.labels == b.labels && a.solid == b.solid && a.velocity == b.velocity && a_band == b_band, "two runs are identical");
+    assert!(
+        a.labels == b.labels && a.solid == b.solid && a.velocity == b.velocity && a_band == b_band,
+        "two runs are identical"
+    );
 }
 
 /// The frame of a still puff of `albedo` that hides what is behind it and
@@ -1545,7 +1780,16 @@ fn puff(albedo: f32, light: [f32; 3]) -> Option<Vec<[f32; 4]>> {
         emission: [0.0; 4],
         ..volume(Vec3::Y, Vec3::ONE, shape, Default::default())
     };
-    let mut h = Harness::lit(device, queue, &[row], &[], Light { air: Some(light), ..Default::default() });
+    let mut h = Harness::lit(
+        device,
+        queue,
+        &[row],
+        &[],
+        Light {
+            air: Some(light),
+            ..Default::default()
+        },
+    );
     h.load_shapes();
     // The march's jitter averaged over the frames.
     for _ in 0..12 {
@@ -1586,7 +1830,10 @@ fn smoke_under_an_even_light_looks_like_that_light() {
     }
     assert!(hidden > 2000, "{hidden} pixels of smoke");
     let deep = deep / hidden as f32;
-    assert!((0.1..0.45).contains(&deep), "grey smoke shows {deep} of the light");
+    assert!(
+        (0.1..0.45).contains(&deep),
+        "grey smoke shows {deep} of the light"
+    );
 }
 
 /// The shape whose density is 1 everywhere, as a `.vol` file read from here.
@@ -1607,14 +1854,20 @@ fn even_shape() -> u32 {
     register(ShapeSource::File {
         path: "even.vol".into(),
         index: 0,
-        files: ShapeFiles { read, modified: |_| None },
+        files: ShapeFiles {
+            read,
+            modified: |_| None,
+        },
     })
 }
 
 /// A harness of `rows` under the sun from `toward`, their shapes loaded.
 fn under_the_sun(rows: &[NeuralFluidsVolumeRow], toward: Vec3) -> Option<Harness> {
     let (device, queue) = gpu()?;
-    let light = Light { sun: Some(toward), ..Default::default() };
+    let light = Light {
+        sun: Some(toward),
+        ..Default::default()
+    };
     let mut h = Harness::lit(device, queue, rows, &[], light);
     h.load_shapes();
     h.frame(0.0);
@@ -1635,7 +1888,10 @@ fn smoke_takes_the_sun_from_what_lies_behind_it() {
         let mut row = volume(centre, Vec3::ONE, shape, Default::default());
         row.density = DENSITY;
         // Turned to the sun, so the light runs 2 m through each.
-        for (i, axis) in [Vec3::new(0.8, -0.6, 0.0), toward, Vec3::Z].into_iter().enumerate() {
+        for (i, axis) in [Vec3::new(0.8, -0.6, 0.0), toward, Vec3::Z]
+            .into_iter()
+            .enumerate()
+        {
             row.inv[i] = axis.extend(-axis.dot(centre)).to_array();
         }
         row
@@ -1660,7 +1916,10 @@ fn smoke_takes_the_sun_from_what_lies_behind_it() {
     for ((name, _, want), seen) in cases.iter().zip(&seen) {
         // The map's half floats hold a depth to 1 part in 2048.
         for (cascade, seen) in ["both", "near", "far"].iter().zip(seen) {
-            assert!((seen - want).abs() < 0.002, "{name}, {cascade}: {seen}, want {want}");
+            assert!(
+                (seen - want).abs() < 0.002,
+                "{name}, {cascade}: {seen}, want {want}"
+            );
         }
     }
 }
@@ -1679,7 +1938,11 @@ fn the_sun_fades_along_its_way_through_smoke() {
     println!("{seen:?}");
     for (depth, seen) in depths.iter().zip(&seen) {
         let want = (-depth).exp();
-        assert!((seen[0] - want).abs() < 0.005, "{depth} m in: {}, want {want}", seen[0]);
+        assert!(
+            (seen[0] - want).abs() < 0.005,
+            "{depth} m in: {}, want {want}",
+            seen[0]
+        );
     }
 }
 
@@ -1704,7 +1967,11 @@ fn smoke_takes_the_colour_the_air_leaves_of_the_sun() {
         return;
     };
     let lit = |atmosphere| {
-        let light = Light { white_sun: Some(toward), atmosphere, ..Default::default() };
+        let light = Light {
+            white_sun: Some(toward),
+            atmosphere,
+            ..Default::default()
+        };
         middle(light).expect("a device") - unlit
     };
     let (bare, through_air) = (lit(false), lit(true));
@@ -1712,9 +1979,18 @@ fn smoke_takes_the_colour_the_air_leaves_of_the_sun() {
     println!("the sun adds {bare}, through the air {through_air}; the air leaves {left}");
     assert!(bare.min_element() > 0.1, "the sun lights the smoke: {bare}");
     // Half floats, read as the difference of two images.
-    assert!((bare / bare.x - Vec3::ONE).abs().max_element() < 0.01, "a white sun: {bare}");
-    assert!(left.x / left.z > 2.0, "the sun this tests is a warm one: {left}");
-    assert!((through_air / bare / left - Vec3::ONE).abs().max_element() < 0.02, "{through_air} of {bare}, the air leaves {left}");
+    assert!(
+        (bare / bare.x - Vec3::ONE).abs().max_element() < 0.01,
+        "a white sun: {bare}"
+    );
+    assert!(
+        left.x / left.z > 2.0,
+        "the sun this tests is a warm one: {left}"
+    );
+    assert!(
+        (through_air / bare / left - Vec3::ONE).abs().max_element() < 0.02,
+        "{through_air} of {bare}, the air leaves {left}"
+    );
 }
 
 /// The volumes as rays meet them: as many get through as the march's image
@@ -1726,7 +2002,10 @@ fn rays_get_through_smoke_as_the_image_shows() {
     let Some((device, queue)) = gpu() else {
         return;
     };
-    let shape = shapes::register(shapes::ShapeSource::Preset { kind: VolumeKind::Blobs, seed: 0 });
+    let shape = shapes::register(shapes::ShapeSource::Preset {
+        kind: VolumeKind::Blobs,
+        seed: 0,
+    });
     let black = |centre, half, density| NeuralFluidsVolumeRow {
         density,
         albedo: [0.0, 0.0, 0.0, 1.0],
@@ -1750,14 +2029,24 @@ fn rays_get_through_smoke_as_the_image_shows() {
         .flat_map(|&(x, y)| {
             (0..EACH).map(move |i| {
                 let (u, v) = ((i % 64) as f32 / 64.0, (i / 64) as f32 / 64.0);
-                let x = ((x as f32 + u) / WIDTH as f32 * 2.0 - 1.0) * tan * WIDTH as f32 / HEIGHT as f32;
+                let x = ((x as f32 + u) / WIDTH as f32 * 2.0 - 1.0) * tan * WIDTH as f32
+                    / HEIGHT as f32;
                 let y = (1.0 - (y as f32 + v) / HEIGHT as f32 * 2.0) * tan;
                 let dir = Vec3::new(x, y, -1.0).normalize();
                 SceneRay::new(eye.to_array(), 100.0, dir.to_array(), 0)
             })
         })
         .collect();
-    let mut h = Harness::lit(device, queue, &rows, &[], Light { rays, ..Default::default() });
+    let mut h = Harness::lit(
+        device,
+        queue,
+        &rows,
+        &[],
+        Light {
+            rays,
+            ..Default::default()
+        },
+    );
     h.load_shapes();
     for _ in 0..12 {
         h.frame(0.0);
@@ -1775,7 +2064,10 @@ fn rays_get_through_smoke_as_the_image_shows() {
         bias += through - shown;
         // A pixel's own draws: a deviation of at most 0.008; the march's 64
         // steps and its history, the rest.
-        assert!((through - shown).abs() < 0.05, "pixel {x}, {y}: {through}, shown {shown}");
+        assert!(
+            (through - shown).abs() < 0.05,
+            "pixel {x}, {y}: {through}, shown {shown}"
+        );
     }
     let bias = bias / crossed as f32;
     println!("{crossed} pixels of smoke, mean difference {bias}");

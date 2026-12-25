@@ -204,7 +204,13 @@ impl Default for NeuralFluidsSettings {
 impl NeuralFluidsSettings {
     pub fn from_settings(settings: &Resolved) -> Self {
         debug_assert!(std::ptr::eq(settings.group(), &NEURAL_FLUIDS));
-        let mg = |vcycles| Some(ProjectionKind::Multigrid { vcycles, pre: 2, post: 2 });
+        let mg = |vcycles| {
+            Some(ProjectionKind::Multigrid {
+                vcycles,
+                pre: 2,
+                post: 2,
+            })
+        };
         Self {
             enabled: settings.bool("enabled"),
             divisor: match settings.text("resolution") {

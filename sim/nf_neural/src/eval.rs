@@ -16,7 +16,13 @@ pub struct LossCfg {
 
 impl Default for LossCfg {
     fn default() -> Self {
-        LossCfg { w_sup: 1.0, w_res: 1.0, w_pol: 1.0, polish_sweeps: 2, log: false }
+        LossCfg {
+            w_sup: 1.0,
+            w_res: 1.0,
+            w_pol: 1.0,
+            polish_sweeps: 2,
+            log: false,
+        }
     }
 }
 
@@ -38,7 +44,10 @@ fn lf(log: bool, x: f64, eps: f64) -> f64 {
 }
 
 fn l2(a: &[f32]) -> f64 {
-    a.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt()
+    a.iter()
+        .map(|&v| (v as f64) * (v as f64))
+        .sum::<f64>()
+        .sqrt()
 }
 
 /// Loss of one raw case (normalised internally) and its gradient accumulated into `grad`.
@@ -64,7 +73,9 @@ pub fn loss_and_grad(net: &Net, c: &Case, lc: &LossCfg, grad: &mut [f32]) -> Los
         let mut e: Vec<f32> = (0..n).map(|i| qh[i] - cn.q_ref[i]).collect();
         op.null.project(&mut e);
         let nref = if net.cfg.delta {
-            l2(&(0..n).map(|i| cn.q_ref[i] - cn.q_prev[i]).collect::<Vec<f32>>())
+            l2(&(0..n)
+                .map(|i| cn.q_ref[i] - cn.q_prev[i])
+                .collect::<Vec<f32>>())
         } else {
             l2(&cn.q_ref)
         } + 1e-12;
@@ -113,7 +124,9 @@ pub fn loss_and_grad(net: &Net, c: &Case, lc: &LossCfg, grad: &mut [f32]) -> Los
         }
     }
     let tv = |x: f64, eps: f64| if lc.log { (x + eps).ln() } else { x };
-    out.total = lc.w_sup as f64 * tv(out.sup, 1e-3) + lc.w_res as f64 * tv(out.res, 1e-4) + lc.w_pol as f64 * tv(out.pol, 1e-4);
+    out.total = lc.w_sup as f64 * tv(out.sup, 1e-3)
+        + lc.w_res as f64 * tv(out.res, 1e-4)
+        + lc.w_pol as f64 * tv(out.pol, 1e-4);
     net.backward(&cache, &mask, &gq, grad);
     out
 }
@@ -183,7 +196,11 @@ pub fn evaluate(net: &Net, cases: &[Case]) -> EvalReport {
             let op = Operator::new(&cn, true);
             let lv = op.fine();
             let nd = l2(&cn.d).max(1e-30);
-            let qref = if cn.has_ref() { Some(cn.q_ref.clone()) } else { None };
+            let qref = if cn.has_ref() {
+                Some(cn.q_ref.clone())
+            } else {
+                None
+            };
             let nref = qref.as_ref().map(|q| l2(q)).unwrap_or(1.0).max(1e-30);
             let dmax = cn.d.iter().fold(0.0f32, |a, &b| a.max(b.abs())).max(1e-30) as f64;
             let m = |q: &[f32]| -> (f64, f64, f64) {
@@ -229,7 +246,13 @@ pub fn evaluate(net: &Net, cases: &[Case]) -> EvalReport {
             }
             // multigrid-preconditioned CG from the warm start: k iterations = k V-cycles (2+2 Jacobi) + CG recurrences
             for k in [1usize, 2, 4] {
-                let r = op.cg(&cn.d, Some(&warm), 0.0, k, crate::operator::Precond::Multigrid);
+                let r = op.cg(
+                    &cn.d,
+                    Some(&warm),
+                    0.0,
+                    k,
+                    crate::operator::Precond::Multigrid,
+                );
                 out.push(m(&r.x));
             }
             let mut q = warm.clone();
@@ -249,23 +272,55 @@ pub fn evaluate(net: &Net, cases: &[Case]) -> EvalReport {
     let mut rows = vec![];
     for (mi, name) in METHODS.iter().enumerate() {
         let mut rs: Vec<f64> = per.iter().map(|p| p[mi].0).collect();
-        let mut es: Vec<f64> = per.iter().map(|p| p[mi].1).filter(|v| v.is_finite()).collect();
+        let mut es: Vec<f64> = per
+            .iter()
+            .map(|p| p[mi].1)
+            .filter(|v| v.is_finite())
+            .collect();
         let rm = rs.iter().sum::<f64>() / rs.len().max(1) as f64;
         let em = es.iter().sum::<f64>() / es.len().max(1) as f64;
         let mut ds: Vec<f64> = per.iter().map(|p| p[mi].2).collect();
         let dm = ds.iter().sum::<f64>() / ds.len().max(1) as f64;
-        rows.push(Row { name: name.to_string(), res_mean: rm, res_median: median(&mut rs), err_mean: em, err_median: median(&mut es), div_mean: dm, div_median: median(&mut ds) });
+        rows.push(Row {
+            name: name.to_string(),
+            res_mean: rm,
+            res_median: median(&mut rs),
+            err_mean: em,
+            err_median: median(&mut es),
+            div_mean: dm,
+            div_median: median(&mut ds),
+        });
     }
-    let win = |a: usize, b: usize| per.iter().filter(|p| p[a].0 < p[b].0).count() as f64 / per.len().max(1) as f64;
-    EvalReport { rows, cases: cases.len(), win_net2_vs_rbgs16: win(4, 14), win_net2_vs_rbgs8: win(4, 13), win_net2_vs_vcycle: win(4, 16) }
+    let win = |a: usize, b: usize| {
+        per.iter().filter(|p| p[a].0 < p[b].0).count() as f64 / per.len().max(1) as f64
+    };
+    EvalReport {
+        rows,
+        cases: cases.len(),
+        win_net2_vs_rbgs16: win(4, 14),
+        win_net2_vs_rbgs8: win(4, 13),
+        win_net2_vs_vcycle: win(4, 16),
+    }
 }
 
 impl EvalReport {
     pub fn markdown(&self, title: &str) -> String {
-        let mut s = format!("**{title}** ({} cases; residual = |A q - D|/|D|, q error = |q - q_cg|/|q_cg|)\n\n", self.cases);
+        let mut s = format!(
+            "**{title}** ({} cases; residual = |A q - D|/|D|, q error = |q - q_cg|/|q_cg|)\n\n",
+            self.cases
+        );
         s += "| method | residual mean | residual median | q error mean | q error median | max div/max D mean | median |\n|---|---|---|---|---|---|---|\n";
         for r in &self.rows {
-            s += &format!("| {} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.3e} |\n", r.name, r.res_mean, r.res_median, r.err_mean, r.err_median, r.div_mean, r.div_median);
+            s += &format!(
+                "| {} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.3e} |\n",
+                r.name,
+                r.res_mean,
+                r.res_median,
+                r.err_mean,
+                r.err_median,
+                r.div_mean,
+                r.div_median
+            );
         }
         s += &format!(
             "\nnet+2 RBGS has a smaller residual than: RBGS x16 in {:.0}% of cases, RBGS x8 in {:.0}%, MG-PCG x1 in {:.0}%.\n",
@@ -296,14 +351,25 @@ mod tests {
         cfg.delta = true;
         cfg.down_conv = true;
         cfg.ks = vec![1, 3, 3, 3];
-        grad_check(cfg, LossCfg { log: true, polish_sweeps: 1, ..LossCfg::default() });
+        grad_check(
+            cfg,
+            LossCfg {
+                log: true,
+                polish_sweeps: 1,
+                ..LossCfg::default()
+            },
+        );
     }
 
     fn grad_check(cfg: NetConfig, lc: LossCfg) {
         let mut net = Net::new(cfg, 3);
         let mut rng = crate::rng::Rng::new(11);
         for v in net.theta.iter_mut() {
-            *v = if *v == 0.0 { rng.normal() * 0.5 } else { *v * 0.3 };
+            *v = if *v == 0.0 {
+                rng.normal() * 0.5
+            } else {
+                *v * 0.3
+            };
         }
         for l in net.layers.clone().iter() {
             for b in &mut net.theta[l.b_off..l.b_off + l.cout] {
@@ -313,7 +379,7 @@ mod tests {
         let g = generate(4, &GenConfig::train([8, 8, 8]));
         let mut grad = vec![0.0f32; net.theta.len()];
         let l0 = loss_and_grad(&net, &g.case, &lc, &mut grad);
-        
+
         let gmax = grad.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
         let (mut worst, mut checked, mut rels) = (0.0f64, 0, Vec::new());
         for i in (0..net.theta.len()).step_by(9) {
@@ -342,7 +408,9 @@ mod tests {
     #[test]
     fn evaluate_runs_and_baselines_order() {
         let net = Net::new(NetConfig::default_cfg(), 1);
-        let cases: Vec<Case> = (0..6).map(|s| generate(500 + s, &GenConfig::train([16, 16, 16])).case).collect();
+        let cases: Vec<Case> = (0..6)
+            .map(|s| generate(500 + s, &GenConfig::train([16, 16, 16])).case)
+            .collect();
         let rep = evaluate(&net, &cases);
         eprintln!("{}", rep.markdown("untrained net, 16^3"));
         let get = |n: &str| rep.rows.iter().find(|r| r.name == n).unwrap().res_mean;
@@ -354,6 +422,5 @@ mod tests {
         assert!(get("Jacobi x16") < get("Jacobi x2"));
         assert!(get("RBGS x8") < get("Jacobi x8"));
         assert!(get("MG-PCG x4") < get("MG-PCG x1 (1 V-cycle, 2+2 Jacobi)"));
-
     }
 }

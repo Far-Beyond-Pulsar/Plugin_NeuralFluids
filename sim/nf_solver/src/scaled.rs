@@ -15,7 +15,15 @@ use wgpu::{Buffer, CommandEncoder};
 pub trait Upsampler {
     /// Record the resampling of `src` (`channels` f32 per cell, `src_dims`) into `dst` (`dst_dims`).
     /// `channels` is 4 for the species buffer and 1 for the extinction buffer.
-    fn upsample(&mut self, enc: &mut CommandEncoder, src: &Buffer, src_dims: [u32; 3], dst: &Buffer, dst_dims: [u32; 3], channels: u32);
+    fn upsample(
+        &mut self,
+        enc: &mut CommandEncoder,
+        src: &Buffer,
+        src_dims: [u32; 3],
+        dst: &Buffer,
+        dst_dims: [u32; 3],
+        channels: u32,
+    );
 }
 
 /// Default: cell-centred trilinear interpolation (exact for linear fields, bounded by the source min / max).
@@ -24,17 +32,40 @@ pub struct TrilinearUpsampler {
 }
 impl TrilinearUpsampler {
     pub fn new(gpu: &Arc<Gpu>) -> Self {
-        TrilinearUpsampler { ctx: Ctx::new(gpu, &Pipes::shared(gpu)) }
+        TrilinearUpsampler {
+            ctx: Ctx::new(gpu, &Pipes::shared(gpu)),
+        }
     }
 }
 impl Upsampler for TrilinearUpsampler {
-    fn upsample(&mut self, enc: &mut CommandEncoder, src: &Buffer, src_dims: [u32; 3], dst: &Buffer, dst_dims: [u32; 3], channels: u32) {
+    fn upsample(
+        &mut self,
+        enc: &mut CommandEncoder,
+        src: &Buffer,
+        src_dims: [u32; 3],
+        dst: &Buffer,
+        dst_dims: [u32; 3],
+        channels: u32,
+    ) {
         self.ctx.reset();
         {
             let mut rec = Rec::new(&mut self.ctx, enc);
-            let mut p = Params { d: [dst_dims[0], dst_dims[1], dst_dims[2], 0], a: [src_dims[0], src_dims[1], src_dims[2], 0], ..Default::default() };
+            let mut p = Params {
+                d: [dst_dims[0], dst_dims[1], dst_dims[2], 0],
+                a: [src_dims[0], src_dims[1], src_dims[2], 0],
+                ..Default::default()
+            };
             p.a[3] = channels;
-            rec.dispatch(if channels == 4 { "upsample_v4" } else { "upsample_f1" }, &[src, dst], p, groups3(dst_dims));
+            rec.dispatch(
+                if channels == 4 {
+                    "upsample_v4"
+                } else {
+                    "upsample_f1"
+                },
+                &[src, dst],
+                p,
+                groups3(dst_dims),
+            );
         }
         self.ctx.flush();
     }
@@ -64,7 +95,11 @@ impl ScaledFluid {
     pub fn with_upsampler(gpu: &Arc<Gpu>, render_cfg: FluidConfig, up: Box<dyn Upsampler>) -> Self {
         let scale = render_cfg.quality.sim_scale.max(1);
         let rd = render_cfg.dims;
-        assert!(rd.iter().all(|d| d % scale == 0), "render dims {:?} must be divisible by sim_scale {scale}", rd);
+        assert!(
+            rd.iter().all(|d| d % scale == 0),
+            "render dims {:?} must be divisible by sim_scale {scale}",
+            rd
+        );
         let mut cfg = render_cfg.clone();
         cfg.dims = [rd[0] / scale, rd[1] / scale, rd[2] / scale];
         cfg.dx = render_cfg.dx * scale as f32;
@@ -88,8 +123,22 @@ impl ScaledFluid {
     pub fn resample(&mut self) {
         let sd = self.sim.cfg.dims;
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        self.up.upsample(&mut enc, &self.sim.c, sd, &self.species, self.render_dims, 4);
-        self.up.upsample(&mut enc, &self.sim.ext, sd, &self.extinction, self.render_dims, 1);
+        self.up.upsample(
+            &mut enc,
+            &self.sim.c,
+            sd,
+            &self.species,
+            self.render_dims,
+            4,
+        );
+        self.up.upsample(
+            &mut enc,
+            &self.sim.ext,
+            sd,
+            &self.extinction,
+            self.render_dims,
+            1,
+        );
         self.gpu.queue.submit([enc.finish()]);
     }
     pub fn read_species(&self) -> Vec<[f32; 4]> {

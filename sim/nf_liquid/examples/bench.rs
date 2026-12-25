@@ -6,7 +6,24 @@ fn main() {
     let gpu = Gpu::new().expect("gpu");
     println!("adapter {}", gpu.adapter_name);
     for dims in [[64u32, 64, 64], [128, 64, 64]] {
-        for (name, proj) in [("MG 2xV(2,2)", ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 }), ("MG 1xV(2,2)", ProjectionKind::Multigrid { vcycles: 1, pre: 2, post: 2 })] {
+        for (name, proj) in [
+            (
+                "MG 2xV(2,2)",
+                ProjectionKind::Multigrid {
+                    vcycles: 2,
+                    pre: 2,
+                    post: 2,
+                },
+            ),
+            (
+                "MG 1xV(2,2)",
+                ProjectionKind::Multigrid {
+                    vcycles: 1,
+                    pre: 2,
+                    post: 2,
+                },
+            ),
+        ] {
             let dx = 2.0 / dims[0] as f32;
             let mut c = LiquidConfig::new(dims, dx);
             c.projection = proj;

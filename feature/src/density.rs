@@ -29,10 +29,7 @@ use crate::{
     NEURAL_FLUIDS_OBSTACLE_ROWS, NEURAL_FLUIDS_VOLUME_ROWS, SHAPE_SIDE, SIMULATED_SHAPE_KEY,
 };
 
-const fn volume_texture(
-    name: &'static str,
-    format: wgpu::TextureFormat,
-) -> Contract<Texture> {
+const fn volume_texture(name: &'static str, format: wgpu::TextureFormat) -> Contract<Texture> {
     let mut ty = TextureType::internal(format).extent(Extent::Owned(name));
     ty.dim = wgpu::TextureViewDimension::D3;
     Contract::texture(name, ty)
@@ -47,10 +44,8 @@ pub const DENSITY_FRAME: Contract<Buffer> = Contract::buffer(
         stride: std::mem::size_of::<DensityFrame>() as u64,
     },
 );
-pub const DENSITY_SHAPES: Contract<Texture> = volume_texture(
-    "neural_fluids_density_shapes",
-    wgpu::TextureFormat::R8Unorm,
-);
+pub const DENSITY_SHAPES: Contract<Texture> =
+    volume_texture("neural_fluids_density_shapes", wgpu::TextureFormat::R8Unorm);
 pub const DENSITY_BANDS: Contract<Texture> =
     volume_texture("neural_fluids_density_bands", BAND_FORMAT);
 
@@ -65,10 +60,8 @@ pub struct FluidsProbe {
 }
 
 /// The [`FluidsProbe`] the pass publishes each frame.
-pub const NEURAL_FLUIDS_PROBE: Contract<Value<FluidsProbe>> = Contract::<Value<FluidsProbe>>::value(
-    "neural_fluids_probe",
-    "helio.neural_fluids.probe",
-);
+pub const NEURAL_FLUIDS_PROBE: Contract<Value<FluidsProbe>> =
+    Contract::<Value<FluidsProbe>>::value("neural_fluids_probe", "helio.neural_fluids.probe");
 
 /// The pass's ports.
 pub struct NeuralFluidsDensityPorts {
@@ -451,7 +444,10 @@ impl NeuralFluidsDensityPass {
         let Some(shadow) = &self.shadow else { return };
         let count = (rows.size() / RowReadback::<NeuralFluidsVolumeRow>::ROW_BYTES)
             .min(u64::from(MAX_VOLUMES)) as u32;
-        let shapes = self.shapes.atlas().map_or(&self.no_shapes, |(view, _)| view);
+        let shapes = self
+            .shapes
+            .atlas()
+            .map_or(&self.no_shapes, |(view, _)| view);
         let bands = self.bands().map_or(&self.no_bands, |(view, _, _)| view);
         let group = self.cache.bind_group(
             ctx.device,
@@ -584,7 +580,10 @@ impl RenderPass for NeuralFluidsDensityPass {
         if self.quiet {
             return;
         }
-        let shapes = self.shapes.atlas().map_or(&self.no_shapes, |(view, _)| view);
+        let shapes = self
+            .shapes
+            .atlas()
+            .map_or(&self.no_shapes, |(view, _)| view);
         let bands = self.bands().map_or(&self.no_bands, |(view, _, _)| view);
         ports.publish_buffer(self.io.frame, &self.frame);
         ports.publish_view(self.io.shapes, shapes);

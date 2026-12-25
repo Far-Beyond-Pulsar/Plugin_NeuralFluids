@@ -7,7 +7,10 @@ fn main() {
     let gpu = nf_core::Gpu::new().expect("no adapter");
     println!("adapter {}", gpu.adapter_name);
     let only = std::env::args().nth(1);
-    let scale: u32 = std::env::var("NF_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let scale: u32 = std::env::var("NF_SCALE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/nf_solver");
     for (info, mut s) in scenes::all(&gpu, scale) {
         if only.as_deref().is_some_and(|o| o != info.name) {
@@ -23,15 +26,25 @@ fn main() {
             maxsub = maxsub.max(s.last_substeps);
             if k % (steps / 4).max(1) == 0 {
                 let ax = if info.name == "pillars" { 1 } else { 2 };
-                let idx = if ax == 1 { (d[1] as f32 * 0.38) as usize } else { d[2] / 2 };
-                let mut row = vec![species_slice(&s, ax, idx, 1.0), speed_slice(&s, ax, idx, info.vmax)];
+                let idx = if ax == 1 {
+                    (d[1] as f32 * 0.38) as usize
+                } else {
+                    d[2] / 2
+                };
+                let mut row = vec![
+                    species_slice(&s, ax, idx, 1.0),
+                    speed_slice(&s, ax, idx, info.vmax),
+                ];
                 if ax == 2 && info.name != "gas_pour" && info.name != "pillars" {
                     row.push(species_slice(&s, 0, d[0] / 2, 1.0));
                 }
                 rows.push(row);
                 let st = s.proj.residual(&s.g);
                 let tot = s.species_totals();
-                println!("  {} t={:.2}s: max|div| {:.2e} (|D| {:.2e}), species totals {:?}, umax {:.2}", info.name, s.time, st.max_div_after, st.max_d, tot, s.last_umax);
+                println!(
+                    "  {} t={:.2}s: max|div| {:.2e} (|D| {:.2e}), species totals {:?}, umax {:.2}",
+                    info.name, s.time, st.max_div_after, st.max_d, tot, s.last_umax
+                );
             }
         }
         s.gpu.sync();

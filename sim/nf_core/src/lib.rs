@@ -28,9 +28,18 @@ impl Gpu {
     /// Each solver instance may get its own context so [`Gpu::allocated_bytes`] is what that solver holds.
     pub fn from_parts(device: wgpu::Device, queue: wgpu::Queue) -> Arc<Gpu> {
         let features = device.features();
-        let timestamps = features.contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let timestamps = features.contains(
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+        );
         let f16 = features.contains(wgpu::Features::SHADER_F16);
-        Arc::new(Gpu { device, queue, adapter_name: String::new(), timestamps, f16, allocated: AtomicU64::new(0) })
+        Arc::new(Gpu {
+            device,
+            queue,
+            adapter_name: String::new(),
+            timestamps,
+            f16,
+            allocated: AtomicU64::new(0),
+        })
     }
 
     /// A headless high-performance device, or `None` when the machine has no adapter.
@@ -44,7 +53,8 @@ impl Gpu {
         .ok()?;
         let info = adapter.get_info();
         let mut limits = adapter.limits();
-        limits.max_storage_buffers_per_shader_stage = limits.max_storage_buffers_per_shader_stage.min(16);
+        limits.max_storage_buffers_per_shader_stage =
+            limits.max_storage_buffers_per_shader_stage.min(16);
         // optional features, requested only when the adapter has them (backwards compatible)
         let ts = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let mut features = wgpu::Features::empty();
@@ -52,7 +62,8 @@ impl Gpu {
         if timestamps {
             features |= ts;
         }
-        let f16 = adapter.features().contains(wgpu::Features::SHADER_F16) && std::env::var_os("NF_NO_F16").is_none();
+        let f16 = adapter.features().contains(wgpu::Features::SHADER_F16)
+            && std::env::var_os("NF_NO_F16").is_none();
         if f16 {
             features |= wgpu::Features::SHADER_F16;
         }
@@ -63,7 +74,14 @@ impl Gpu {
             ..Default::default()
         }))
         .ok()?;
-        Some(Arc::new(Gpu { device, queue, adapter_name: info.name, timestamps, f16, allocated: AtomicU64::new(0) }))
+        Some(Arc::new(Gpu {
+            device,
+            queue,
+            adapter_name: info.name,
+            timestamps,
+            f16,
+            allocated: AtomicU64::new(0),
+        }))
     }
 
     pub fn storage(&self, label: &str, bytes: u64) -> wgpu::Buffer {
@@ -72,7 +90,9 @@ impl Gpu {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
@@ -132,7 +152,14 @@ pub trait Encoder {
     where
         Self: 'p;
     fn begin_compute(&mut self, label: &str) -> Self::Pass<'_>;
-    fn copy_buffer(&mut self, src: &wgpu::Buffer, src_offset: u64, dst: &wgpu::Buffer, dst_offset: u64, bytes: u64);
+    fn copy_buffer(
+        &mut self,
+        src: &wgpu::Buffer,
+        src_offset: u64,
+        dst: &wgpu::Buffer,
+        dst_offset: u64,
+        bytes: u64,
+    );
     fn clear_buffer(&mut self, buf: &wgpu::Buffer, offset: u64, size: Option<u64>);
     /// The plain wgpu encoder underneath, when there is one (the learned projection records its own passes).
     fn wgpu_encoder(&mut self) -> Option<&mut wgpu::CommandEncoder> {
@@ -158,9 +185,19 @@ impl ComputeRecorder for wgpu::ComputePass<'_> {
 impl Encoder for wgpu::CommandEncoder {
     type Pass<'p> = wgpu::ComputePass<'p>;
     fn begin_compute(&mut self, label: &str) -> wgpu::ComputePass<'_> {
-        self.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
+        self.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        })
     }
-    fn copy_buffer(&mut self, src: &wgpu::Buffer, src_offset: u64, dst: &wgpu::Buffer, dst_offset: u64, bytes: u64) {
+    fn copy_buffer(
+        &mut self,
+        src: &wgpu::Buffer,
+        src_offset: u64,
+        dst: &wgpu::Buffer,
+        dst_offset: u64,
+        bytes: u64,
+    ) {
         self.copy_buffer_to_buffer(src, src_offset, dst, dst_offset, bytes)
     }
     fn clear_buffer(&mut self, buf: &wgpu::Buffer, offset: u64, size: Option<u64>) {
@@ -196,7 +233,11 @@ impl AsyncWord {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        AsyncWord { staging, state: WordState::Idle, ready: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+        AsyncWord {
+            staging,
+            state: WordState::Idle,
+            ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
     /// Record the copy of the first word of `src` when no read is pending; returns whether it did.
     pub fn request<E: Encoder + ?Sized>(&mut self, enc: &mut E, src: &wgpu::Buffer) -> bool {
@@ -213,11 +254,13 @@ impl AsyncWord {
         if self.state == WordState::Copied {
             self.ready.store(false, Ordering::Release);
             let flag = self.ready.clone();
-            self.staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-                if r.is_ok() {
-                    flag.store(true, Ordering::Release)
-                }
-            });
+            self.staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    if r.is_ok() {
+                        flag.store(true, Ordering::Release)
+                    }
+                });
             self.state = WordState::Mapping;
         }
     }
@@ -254,11 +297,22 @@ pub struct GpuTimer {
 impl GpuTimer {
     pub fn new(gpu: &Gpu, capacity: u32) -> GpuTimer {
         if !gpu.timestamps {
-            return GpuTimer { set: None, resolve: None, staging: None, cap: 0, used: 0, period_ns: 0.0 };
+            return GpuTimer {
+                set: None,
+                resolve: None,
+                staging: None,
+                cap: 0,
+                used: 0,
+                period_ns: 0.0,
+            };
         }
         let bytes = capacity as u64 * 8;
         GpuTimer {
-            set: Some(gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("nf timer"), ty: wgpu::QueryType::Timestamp, count: capacity })),
+            set: Some(gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("nf timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: capacity,
+            })),
             resolve: Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("nf timer resolve"),
                 size: bytes,
@@ -299,7 +353,9 @@ impl GpuTimer {
     }
     /// Milliseconds between consecutive marks (`used - 1` values). Blocks until the submit is done.
     pub fn read(&self, gpu: &Gpu) -> Vec<f64> {
-        let Some(st) = &self.staging else { return vec![] };
+        let Some(st) = &self.staging else {
+            return vec![];
+        };
         if self.used < 2 {
             return vec![];
         }
@@ -308,7 +364,9 @@ impl GpuTimer {
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let t: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
         st.unmap();
-        t.windows(2).map(|w| w[1].saturating_sub(w[0]) as f64 * self.period_ns as f64 * 1e-6).collect()
+        t.windows(2)
+            .map(|w| w[1].saturating_sub(w[0]) as f64 * self.period_ns as f64 * 1e-6)
+            .collect()
     }
 }
 

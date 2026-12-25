@@ -24,28 +24,98 @@ struct Cfg {
 
 fn configs() -> Vec<Cfg> {
     let mut v = vec![];
-    let mut add = |family: &'static str, label: String, kind, net, mg| v.push(Cfg { family, label, kind, net, mg });
+    let mut add = |family: &'static str, label: String, kind, net, mg| {
+        v.push(Cfg {
+            family,
+            label,
+            kind,
+            net,
+            mg,
+        })
+    };
     for it in [4u32, 8, 16, 32, 64] {
-        add("jacobi", format!("Jacobi {it}"), ProjectionKind::Jacobi { iters: it }, 0, None);
+        add(
+            "jacobi",
+            format!("Jacobi {it}"),
+            ProjectionKind::Jacobi { iters: it },
+            0,
+            None,
+        );
     }
     for it in [1u32, 2, 4, 8, 16, 32] {
-        add("rbgs", format!("RBGS {it}"), ProjectionKind::Rbgs { iters: it }, 0, None);
+        add(
+            "rbgs",
+            format!("RBGS {it}"),
+            ProjectionKind::Rbgs { iters: it },
+            0,
+            None,
+        );
     }
     for n in [1u32, 2, 3] {
-        add("mg22", format!("MG {n}xV(2,2)"), ProjectionKind::Multigrid { vcycles: n, pre: 2, post: 2 }, 0, None);
+        add(
+            "mg22",
+            format!("MG {n}xV(2,2)"),
+            ProjectionKind::Multigrid {
+                vcycles: n,
+                pre: 2,
+                post: 2,
+            },
+            0,
+            None,
+        );
     }
     for n in [2u32, 3] {
-        add("mg11", format!("MG {n}xV(1,1)"), ProjectionKind::Multigrid { vcycles: n, pre: 1, post: 1 }, 0, None);
+        add(
+            "mg11",
+            format!("MG {n}xV(1,1)"),
+            ProjectionKind::Multigrid {
+                vcycles: n,
+                pre: 1,
+                post: 1,
+            },
+            0,
+            None,
+        );
     }
     for k in [0u32, 1, 2, 4, 8] {
-        add("neural", format!("Neural+{k} RBGS"), ProjectionKind::Neural { polish_sweeps: k }, 1, None);
+        add(
+            "neural",
+            format!("Neural+{k} RBGS"),
+            ProjectionKind::Neural { polish_sweeps: k },
+            1,
+            None,
+        );
     }
     for k in [0u32, 2, 4] {
-        add("neural_large", format!("NeuralLarge+{k} RBGS"), ProjectionKind::Neural { polish_sweeps: k }, 2, None);
+        add(
+            "neural_large",
+            format!("NeuralLarge+{k} RBGS"),
+            ProjectionKind::Neural { polish_sweeps: k },
+            2,
+            None,
+        );
     }
-    add("neural_mg", "Neural+1xV(2,2)".into(), ProjectionKind::Neural { polish_sweeps: 0 }, 1, Some((1, 2, 2)));
-    add("neural_mg", "Neural+1xV(1,1)".into(), ProjectionKind::Neural { polish_sweeps: 0 }, 1, Some((1, 1, 1)));
-    add("neural_mg", "Neural+2xV(1,1)".into(), ProjectionKind::Neural { polish_sweeps: 0 }, 1, Some((2, 1, 1)));
+    add(
+        "neural_mg",
+        "Neural+1xV(2,2)".into(),
+        ProjectionKind::Neural { polish_sweeps: 0 },
+        1,
+        Some((1, 2, 2)),
+    );
+    add(
+        "neural_mg",
+        "Neural+1xV(1,1)".into(),
+        ProjectionKind::Neural { polish_sweeps: 0 },
+        1,
+        Some((1, 1, 1)),
+    );
+    add(
+        "neural_mg",
+        "Neural+2xV(1,1)".into(),
+        ProjectionKind::Neural { polish_sweeps: 0 },
+        1,
+        Some((2, 1, 1)),
+    );
     v
 }
 
@@ -57,7 +127,10 @@ fn singular_of(c: &Case) -> bool {
     for z in 0..nz {
         for y in 0..ny {
             for x in [0, nx] {
-                let (f, i) = (x + (nx + 1) * (y + ny * z), if x == 0 { 0 } else { nx - 1 } + nx * (y + ny * z));
+                let (f, i) = (
+                    x + (nx + 1) * (y + ny * z),
+                    if x == 0 { 0 } else { nx - 1 } + nx * (y + ny * z),
+                );
                 if c.bx[f] > 0.0 && c.label[i] == FLUID {
                     return false;
                 }
@@ -67,7 +140,10 @@ fn singular_of(c: &Case) -> bool {
     for z in 0..nz {
         for x in 0..nx {
             for y in [0, ny] {
-                let (f, i) = (x + nx * (y + (ny + 1) * z), x + nx * ((if y == 0 { 0 } else { ny - 1 }) + ny * z));
+                let (f, i) = (
+                    x + nx * (y + (ny + 1) * z),
+                    x + nx * ((if y == 0 { 0 } else { ny - 1 }) + ny * z),
+                );
                 if c.by[f] > 0.0 && c.label[i] == FLUID {
                     return false;
                 }
@@ -77,7 +153,10 @@ fn singular_of(c: &Case) -> bool {
     for y in 0..ny {
         for x in 0..nx {
             for z in [0, nz] {
-                let (f, i) = (x + nx * (y + ny * z), x + nx * (y + ny * (if z == 0 { 0 } else { nz - 1 })));
+                let (f, i) = (
+                    x + nx * (y + ny * z),
+                    x + nx * (y + ny * (if z == 0 { 0 } else { nz - 1 })),
+                );
                 if c.bz[f] > 0.0 && c.label[i] == FLUID {
                     return false;
                 }
@@ -94,7 +173,12 @@ fn upload(gpu: &Arc<Gpu>, g: &mut MacBuffers, c: &Case) {
     gpu.upload(&g.by, &c.by);
     gpu.upload(&g.bz, &c.bz);
     gpu.upload(&g.d, &c.d);
-    let qp: Vec<f32> = c.q_prev.iter().zip(&c.label).map(|(&q, &l)| if l == FLUID { q } else { 0.0 }).collect();
+    let qp: Vec<f32> = c
+        .q_prev
+        .iter()
+        .zip(&c.label)
+        .map(|(&q, &l)| if l == FLUID { q } else { 0.0 })
+        .collect();
     gpu.upload(&g.q, &qp);
 }
 
@@ -109,7 +193,13 @@ fn pct(v: &[f64], p: f64) -> f64 {
 
 fn qerr(c: &Case, q: &[f32], singular: bool) -> f64 {
     let fl: Vec<usize> = (0..c.n()).filter(|&i| c.label[i] == FLUID).collect();
-    let mean = |a: &[f32]| if singular { fl.iter().map(|&i| a[i] as f64).sum::<f64>() / fl.len() as f64 } else { 0.0 };
+    let mean = |a: &[f32]| {
+        if singular {
+            fl.iter().map(|&i| a[i] as f64).sum::<f64>() / fl.len() as f64
+        } else {
+            0.0
+        }
+    };
     let (mq, mr) = (mean(q), mean(&c.q_ref));
     let (mut num, mut den) = (0.0f64, 0.0f64);
     for &i in &fl {
@@ -123,10 +213,16 @@ fn main() {
     let gpu = Gpu::new().expect("no adapter");
     assert!(gpu.timestamps);
     let dumps = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/dumps");
-    let mut files: Vec<_> = std::fs::read_dir(&dumps).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "nfpc")).collect();
+    let mut files: Vec<_> = std::fs::read_dir(&dumps)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "nfpc"))
+        .collect();
     files.sort();
     // groups of cases
-    let mut groups: Vec<(String, Vec<Case>)> = vec![("gas".into(), vec![]), ("liquid".into(), vec![])];
+    let mut groups: Vec<(String, Vec<Case>)> =
+        vec![("gas".into(), vec![]), ("liquid".into(), vec![])];
     for (i, f) in files.iter().enumerate() {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         let c = read_case_file(f).unwrap();
@@ -135,31 +231,57 @@ fn main() {
             continue;
         }
         // D identically zero (a gas at rest): the relative residual is undefined, skip
-        let maxd = (0..c.n()).filter(|&j| c.label[j] == FLUID).fold(0.0f32, |a, j| a.max(c.d[j].abs()));
+        let maxd = (0..c.n())
+            .filter(|&j| c.label[j] == FLUID)
+            .fold(0.0f32, |a, j| a.max(c.d[j].abs()));
         if maxd < 1e-6 {
             eprintln!("skip {name}: max|D| = {maxd:e}");
             continue;
         }
-        groups[if name.starts_with("gas_") { 0 } else { 1 }].1.push(c);
+        groups[if name.starts_with("gas_") { 0 } else { 1 }]
+            .1
+            .push(c);
     }
     let synth = |ratio: Option<f32>, n: u64, dims: [usize; 3], seed0: u64| -> Vec<Case> {
-        (0..n).map(|i| generate(seed0 + i, &GenConfig { force_ratio: ratio, ..GenConfig::train(dims) }).case).collect()
+        (0..n)
+            .map(|i| {
+                generate(
+                    seed0 + i,
+                    &GenConfig {
+                        force_ratio: ratio,
+                        ..GenConfig::train(dims)
+                    },
+                )
+                .case
+            })
+            .collect()
     };
-    groups.push(("synthetic_1000to1_32".into(), synth(Some(1000.0), 24, [32, 32, 32], 5000)));
-    groups.push(("synthetic_mixed_32".into(), synth(None, 24, [32, 32, 32], 6000)));
-    groups.push(("synthetic_mixed_64".into(), synth(None, 8, [64, 64, 64], 7000)));
+    groups.push((
+        "synthetic_1000to1_32".into(),
+        synth(Some(1000.0), 24, [32, 32, 32], 5000),
+    ));
+    groups.push((
+        "synthetic_mixed_32".into(),
+        synth(None, 24, [32, 32, 32], 6000),
+    ));
+    groups.push((
+        "synthetic_mixed_64".into(),
+        synth(None, 8, [64, 64, 64], 7000),
+    ));
     for (n, g) in &groups {
         eprintln!("group {n}: {} cases", g.len());
     }
     let budget = Net::from_bytes(EMBEDDED_BUDGET).unwrap();
     let large = Net::from_bytes(EMBEDDED_LARGE).unwrap();
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/bench/dump_cases.csv");
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/bench/dump_cases.csv");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut csv = std::fs::File::create(&path).unwrap();
     writeln!(csv, "group,family,label,n_cases,mean_cells,ms_median,ms_min,ms_max,res_l2_median,res_l2_mean,res_l2_p95,qerr_median,qerr_p95,adapter").unwrap();
     for c in &configs() {
         // per-dims state: buffers, projection, timing
-        let mut per: HashMap<[usize; 3], (MacBuffers, Projection, (f64, f64, f64))> = HashMap::new();
+        let mut per: HashMap<[usize; 3], (MacBuffers, Projection, (f64, f64, f64))> =
+            HashMap::new();
         for (gname, cases) in &groups {
             let (mut res, mut qe, mut ms, mut cells) = (vec![], vec![], vec![], 0.0);
             let (mut tmin, mut tmax) = (f64::MAX, 0.0f64);
@@ -228,7 +350,14 @@ fn main() {
                 c.family, c.label, cases.len(), cells / n, pct(&ms, 0.5), tmin, tmax, pct(&res, 0.5), res.iter().sum::<f64>() / res.len().max(1) as f64, pct(&res, 0.95), pct(&qe, 0.5), pct(&qe, 0.95), gpu.adapter_name
             );
             writeln!(csv, "{row}").unwrap();
-            eprintln!("{gname:22} {:20} {:7.3} ms  res med {:.2e} p95 {:.2e}  qerr med {:.2e}", c.label, pct(&ms, 0.5), pct(&res, 0.5), pct(&res, 0.95), pct(&qe, 0.5));
+            eprintln!(
+                "{gname:22} {:20} {:7.3} ms  res med {:.2e} p95 {:.2e}  qerr med {:.2e}",
+                c.label,
+                pct(&ms, 0.5),
+                pct(&res, 0.5),
+                pct(&res, 0.95),
+                pct(&qe, 0.5)
+            );
         }
     }
 }

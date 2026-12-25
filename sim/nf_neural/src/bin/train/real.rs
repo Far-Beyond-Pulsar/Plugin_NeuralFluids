@@ -4,7 +4,19 @@ use super::*;
 use nf_neural::net::{normalize_mode, NetConfig};
 
 pub const KNOWN: [&str; 13] = [
-    "--dumps", "--real-frac", "--holdout", "--delta", "--ks", "--down-conv", "--log", "--polish", "--syn-log10", "--p-zero", "--warm-noise-max", "--r-weights", "--eval-only-real",
+    "--dumps",
+    "--real-frac",
+    "--holdout",
+    "--delta",
+    "--ks",
+    "--down-conv",
+    "--log",
+    "--polish",
+    "--syn-log10",
+    "--p-zero",
+    "--warm-noise-max",
+    "--r-weights",
+    "--eval-only-real",
 ];
 
 pub struct RealArgs {
@@ -99,7 +111,11 @@ fn load(r: &RealArgs) -> Real {
             (k.clone(), *i, dump::read_case(&mut rd).unwrap())
         })
         .collect();
-    let mut out = Real { train: vec![], val: vec![], held: r.holdout.iter().map(|h| (h.clone(), vec![])).collect() };
+    let mut out = Real {
+        train: vec![],
+        val: vec![],
+        held: r.holdout.iter().map(|h| (h.clone(), vec![])).collect(),
+    };
     for (k, i, c) in cases {
         if let Some(h) = out.held.iter_mut().find(|(h, _)| *h == k) {
             h.1.push(c);
@@ -114,7 +130,11 @@ fn load(r: &RealArgs) -> Real {
         t.elapsed().as_secs_f32(),
         out.train.len(),
         out.val.len(),
-        out.held.iter().map(|(h, v)| format!("{h}={}", v.len())).collect::<Vec<_>>().join(" ")
+        out.held
+            .iter()
+            .map(|(h, v)| format!("{h}={}", v.len()))
+            .collect::<Vec<_>>()
+            .join(" ")
     );
     out
 }
@@ -153,8 +173,13 @@ pub fn run(a: &Args, r: &RealArgs) {
     }
     if let Some(p) = &r.eval_only_real {
         let net = Net::load(p).unwrap();
-        let mut s = format!("net {:?}: {:.0} MAC/cell\n\n", net.cfg, macs_per_cell(&net.cfg));
-        s += &evaluate(&net, &data.val).markdown("validation (training scenes, every 10th state held out)");
+        let mut s = format!(
+            "net {:?}: {:.0} MAC/cell\n\n",
+            net.cfg,
+            macs_per_cell(&net.cfg)
+        );
+        s += &evaluate(&net, &data.val)
+            .markdown("validation (training scenes, every 10th state held out)");
         for (h, v) in &data.held {
             s += "\n";
             s += &evaluate(&net, v).markdown(&format!("held-out scene {h}"));
@@ -177,19 +202,30 @@ pub fn run(a: &Args, r: &RealArgs) {
         a.lr_min,
         r.real_frac
     );
-    let lc = LossCfg { w_sup: r.w[0], w_res: r.w[1], w_pol: r.w[2], polish_sweeps: r.polish, log: r.log };
+    let lc = LossCfg {
+        w_sup: r.w[0],
+        w_res: r.w[1],
+        w_pol: r.w[2],
+        polish_sweeps: r.polish,
+        log: r.log,
+    };
     let mut gen = GenConfig::train([32, 32, 32]);
     gen.max_log10_ratio = r.syn_log10;
     gen.p_zero_warm = r.p_zero;
     gen.warm_alpha = (0.6, 1.1);
     gen.warm_noise = (0.02, r.warm_noise_max);
     let val = data.val.clone();
-    let held_eval: Vec<(String, Vec<Case>)> = data.held.iter().map(|(h, v)| (h.clone(), subset(v, 3))).collect();
+    let held_eval: Vec<(String, Vec<Case>)> = data
+        .held
+        .iter()
+        .map(|(h, v)| (h.clone(), subset(v, 3)))
+        .collect();
     let mut adam = Adam::new(net.theta.len());
     let mut syn: Vec<Case> = Vec::new();
     let mut chunk_idx = 0u64;
     let mut best = f64::MAX;
-    let mut log = capped_log::CappedLog::open(a.out.join("train_log.csv"), LOG_SEGMENT_BYTES).unwrap();
+    let mut log =
+        capped_log::CappedLog::open(a.out.join("train_log.csv"), LOG_SEGMENT_BYTES).unwrap();
     writeln!(log, "# step,lr,loss,sup,res,pol,secs").unwrap();
     let t0 = Instant::now();
     let mut acc = (LossOut::default(), 0usize);
@@ -197,7 +233,10 @@ pub fn run(a: &Args, r: &RealArgs) {
     for step in 0..a.steps {
         if step % a.steps_per_chunk == 0 {
             let base = 1_000_000 + a.seed * 100_000_000 + chunk_idx * 10_000;
-            syn = (0..a.chunk).into_par_iter().map(|i| generate(base + i as u64, &gen).case).collect();
+            syn = (0..a.chunk)
+                .into_par_iter()
+                .map(|i| generate(base + i as u64, &gen).case)
+                .collect();
             chunk_idx += 1;
         }
         let lr = if step < a.warmup {
@@ -240,7 +279,11 @@ pub fn run(a: &Args, r: &RealArgs) {
         for g in grad.iter_mut() {
             *g *= inv;
         }
-        let gn = grad.iter().map(|&g| (g as f64) * (g as f64)).sum::<f64>().sqrt() as f32;
+        let gn = grad
+            .iter()
+            .map(|&g| (g as f64) * (g as f64))
+            .sum::<f64>()
+            .sqrt() as f32;
         if a.clip > 0.0 && gn > a.clip {
             let s = a.clip / gn;
             for g in grad.iter_mut() {
@@ -274,20 +317,33 @@ pub fn run(a: &Args, r: &RealArgs) {
             let rv = evaluate(&net, &val);
             println!("EVAL step {} VAL: {}", step + 1, short(&rv));
             for (h, v) in &held_eval {
-                println!("EVAL step {} HELD {h}: {}", step + 1, short(&evaluate(&net, v)));
+                println!(
+                    "EVAL step {} HELD {h}: {}",
+                    step + 1,
+                    short(&evaluate(&net, v))
+                );
             }
             net.save(&a.out.join("latest.nfw")).unwrap();
             let metric = row(&rv, "net + 1 RBGS").res_median;
             if metric < best {
                 best = metric;
                 net.save(&a.out.join("best.nfw")).unwrap();
-                println!("  new best (val median residual of net+1 RBGS {:.4e})", metric);
+                println!(
+                    "  new best (val median residual of net+1 RBGS {:.4e})",
+                    metric
+                );
             }
         }
     }
     let best_net = Net::load(&a.out.join("best.nfw")).unwrap();
-    let mut s = format!("net {:?}: {:.0} MAC/cell, {} params\n\n", best_net.cfg, macs_per_cell(&best_net.cfg), param_count(&best_net.cfg));
-    s += &evaluate(&best_net, &data.val).markdown("validation (training scenes, every 10th state held out)");
+    let mut s = format!(
+        "net {:?}: {:.0} MAC/cell, {} params\n\n",
+        best_net.cfg,
+        macs_per_cell(&best_net.cfg),
+        param_count(&best_net.cfg)
+    );
+    s += &evaluate(&best_net, &data.val)
+        .markdown("validation (training scenes, every 10th state held out)");
     for (h, v) in &data.held {
         s += "\n";
         s += &evaluate(&best_net, v).markdown(&format!("held-out scene {h}"));

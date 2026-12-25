@@ -4,7 +4,7 @@
 //! padding (the last layer is 1x1x1), LeakyReLU(0.01) after every conv but the last, average pooling
 //! by 2 going down, nearest-neighbour upsampling (documented choice: no extra GPU kernel, the conv after
 //! the concat smooths it) with skip concatenation going up.
-use crate::case::{ui, vi, wi, Case, FLUID, AIR};
+use crate::case::{ui, vi, wi, Case, AIR, FLUID};
 use crate::operator::Level;
 use rayon::prelude::*;
 use std::sync::OnceLock;
@@ -56,7 +56,17 @@ pub mod kern {
     }
 
     #[inline(always)]
-    fn fwd_plane_impl(out: &mut [f32], input: &[f32], w: &[f32], bias: f32, cin: usize, co: usize, z: usize, d: [usize; 3], act: bool) {
+    fn fwd_plane_impl(
+        out: &mut [f32],
+        input: &[f32],
+        w: &[f32],
+        bias: f32,
+        cin: usize,
+        co: usize,
+        z: usize,
+        d: [usize; 3],
+        act: bool,
+    ) {
         let [nx, ny, nz] = d;
         let plane = nx * ny;
         out.fill(bias);
@@ -69,14 +79,22 @@ pub mod kern {
                 }
                 let inp = &input[(ci * nz + zz as usize) * plane..][..plane];
                 for ky in 0..3 {
-                    let w3 = [w[wb + (kz * 3 + ky) * 3], w[wb + (kz * 3 + ky) * 3 + 1], w[wb + (kz * 3 + ky) * 3 + 2]];
+                    let w3 = [
+                        w[wb + (kz * 3 + ky) * 3],
+                        w[wb + (kz * 3 + ky) * 3 + 1],
+                        w[wb + (kz * 3 + ky) * 3 + 2],
+                    ];
                     for y in 0..ny {
                         let yy = y as isize + ky as isize - 1;
                         if yy < 0 || yy >= ny as isize {
                             continue;
                         }
                         let yy = yy as usize;
-                        axpy3(&mut out[y * nx..(y + 1) * nx], &inp[yy * nx..(yy + 1) * nx], w3);
+                        axpy3(
+                            &mut out[y * nx..(y + 1) * nx],
+                            &inp[yy * nx..(yy + 1) * nx],
+                            w3,
+                        );
                     }
                 }
             }
@@ -91,7 +109,16 @@ pub mod kern {
     }
 
     #[inline(always)]
-    fn bwd_plane_impl(gin: &mut [f32], gout: &[f32], w: &[f32], cin: usize, cout: usize, ci: usize, z: usize, d: [usize; 3]) {
+    fn bwd_plane_impl(
+        gin: &mut [f32],
+        gout: &[f32],
+        w: &[f32],
+        cin: usize,
+        cout: usize,
+        ci: usize,
+        z: usize,
+        d: [usize; 3],
+    ) {
         let [nx, ny, nz] = d;
         let plane = nx * ny;
         for co in 0..cout {
@@ -111,7 +138,11 @@ pub mod kern {
                             continue;
                         }
                         let yo = yo as usize;
-                        axpy3(&mut gin[y * nx..(y + 1) * nx], &g[yo * nx..(yo + 1) * nx], w3);
+                        axpy3(
+                            &mut gin[y * nx..(y + 1) * nx],
+                            &g[yo * nx..(yo + 1) * nx],
+                            w3,
+                        );
                     }
                 }
             }
@@ -154,12 +185,31 @@ pub mod kern {
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
-    unsafe fn fwd_plane_avx(out: &mut [f32], input: &[f32], w: &[f32], bias: f32, cin: usize, co: usize, z: usize, d: [usize; 3], act: bool) {
+    unsafe fn fwd_plane_avx(
+        out: &mut [f32],
+        input: &[f32],
+        w: &[f32],
+        bias: f32,
+        cin: usize,
+        co: usize,
+        z: usize,
+        d: [usize; 3],
+        act: bool,
+    ) {
         fwd_plane_impl(out, input, w, bias, cin, co, z, d, act)
     }
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
-    unsafe fn bwd_plane_avx(gin: &mut [f32], gout: &[f32], w: &[f32], cin: usize, cout: usize, ci: usize, z: usize, d: [usize; 3]) {
+    unsafe fn bwd_plane_avx(
+        gin: &mut [f32],
+        gout: &[f32],
+        w: &[f32],
+        cin: usize,
+        cout: usize,
+        ci: usize,
+        z: usize,
+        d: [usize; 3],
+    ) {
         bwd_plane_impl(gin, gout, w, cin, cout, ci, z, d)
     }
     #[cfg(target_arch = "x86_64")]
@@ -182,14 +232,33 @@ pub mod kern {
         })
     }
 
-    fn fwd_plane(out: &mut [f32], input: &[f32], w: &[f32], bias: f32, cin: usize, co: usize, z: usize, d: [usize; 3], act: bool) {
+    fn fwd_plane(
+        out: &mut [f32],
+        input: &[f32],
+        w: &[f32],
+        bias: f32,
+        cin: usize,
+        co: usize,
+        z: usize,
+        d: [usize; 3],
+        act: bool,
+    ) {
         #[cfg(target_arch = "x86_64")]
         if has_avx() {
             return unsafe { fwd_plane_avx(out, input, w, bias, cin, co, z, d, act) };
         }
         fwd_plane_impl(out, input, w, bias, cin, co, z, d, act)
     }
-    fn bwd_plane(gin: &mut [f32], gout: &[f32], w: &[f32], cin: usize, cout: usize, ci: usize, z: usize, d: [usize; 3]) {
+    fn bwd_plane(
+        gin: &mut [f32],
+        gout: &[f32],
+        w: &[f32],
+        cin: usize,
+        cout: usize,
+        ci: usize,
+        z: usize,
+        d: [usize; 3],
+    ) {
         #[cfg(target_arch = "x86_64")]
         if has_avx() {
             return unsafe { bwd_plane_avx(gin, gout, w, cin, cout, ci, z, d) };
@@ -205,7 +274,16 @@ pub mod kern {
     }
 
     /// 3x3x3 conv (+ optional LeakyReLU). `w`: `[cout][cin][3][3][3]`.
-    pub fn conv3_fwd(input: &[f32], cin: usize, out: &mut [f32], _cout: usize, d: [usize; 3], w: &[f32], b: &[f32], act: bool) {
+    pub fn conv3_fwd(
+        input: &[f32],
+        cin: usize,
+        out: &mut [f32],
+        _cout: usize,
+        d: [usize; 3],
+        w: &[f32],
+        b: &[f32],
+        act: bool,
+    ) {
         let [nx, ny, nz] = d;
         let plane = nx * ny;
         out.par_chunks_mut(plane).enumerate().for_each(|(idx, o)| {
@@ -216,7 +294,17 @@ pub mod kern {
     }
 
     /// Accumulates into `gin`, `gw`, `gb`. `gout` must already include the activation derivative.
-    pub fn conv3_bwd(input: Option<&[f32]>, gin: Option<&mut [f32]>, gout: &[f32], cin: usize, cout: usize, d: [usize; 3], w: &[f32], gw: &mut [f32], gb: &mut [f32]) {
+    pub fn conv3_bwd(
+        input: Option<&[f32]>,
+        gin: Option<&mut [f32]>,
+        gout: &[f32],
+        cin: usize,
+        cout: usize,
+        d: [usize; 3],
+        w: &[f32],
+        gw: &mut [f32],
+        gb: &mut [f32],
+    ) {
         let [nx, ny, nz] = d;
         let plane = nx * ny;
         let n = plane * nz;
@@ -232,13 +320,26 @@ pub mod kern {
         if let Some(input) = input {
             gw.par_chunks_mut(27).enumerate().for_each(|(idx, g)| {
                 let (co, ci) = (idx / cin, idx % cin);
-                wgrad(g, &gout[co * n..(co + 1) * n], &input[ci * n..(ci + 1) * n], d);
+                wgrad(
+                    g,
+                    &gout[co * n..(co + 1) * n],
+                    &input[ci * n..(ci + 1) * n],
+                    d,
+                );
             });
         }
     }
 
     /// 2x2x2 stride-2 conv: `dout` = output (coarse) dims; input has dims `2*dout`. `w`: `[cout][cin][2][2][2]`.
-    pub fn conv2s_fwd(input: &[f32], cin: usize, out: &mut [f32], dout: [usize; 3], w: &[f32], b: &[f32], act: bool) {
+    pub fn conv2s_fwd(
+        input: &[f32],
+        cin: usize,
+        out: &mut [f32],
+        dout: [usize; 3],
+        w: &[f32],
+        b: &[f32],
+        act: bool,
+    ) {
         let [mx, my, mz] = dout;
         let (nx, ny) = (2 * mx, 2 * my);
         let m = mx * my * mz;
@@ -253,8 +354,10 @@ pub mod kern {
                             let ib = ci * n;
                             for dz in 0..2 {
                                 for dy in 0..2 {
-                                    let row = ib + (2 * x) + nx * ((2 * y + dy) + ny * (2 * z + dz));
-                                    s += w[wb + dz * 4 + dy * 2] * input[row] + w[wb + dz * 4 + dy * 2 + 1] * input[row + 1];
+                                    let row =
+                                        ib + (2 * x) + nx * ((2 * y + dy) + ny * (2 * z + dz));
+                                    s += w[wb + dz * 4 + dy * 2] * input[row]
+                                        + w[wb + dz * 4 + dy * 2 + 1] * input[row + 1];
                                 }
                             }
                         }
@@ -268,7 +371,17 @@ pub mod kern {
         });
     }
 
-    pub fn conv2s_bwd(input: &[f32], gin: Option<&mut [f32]>, gout: &[f32], cin: usize, cout: usize, dout: [usize; 3], w: &[f32], gw: &mut [f32], gb: &mut [f32]) {
+    pub fn conv2s_bwd(
+        input: &[f32],
+        gin: Option<&mut [f32]>,
+        gout: &[f32],
+        cin: usize,
+        cout: usize,
+        dout: [usize; 3],
+        w: &[f32],
+        gw: &mut [f32],
+        gb: &mut [f32],
+    ) {
         let [mx, my, mz] = dout;
         let (nx, ny, nz) = (2 * mx, 2 * my, 2 * mz);
         let m = mx * my * mz;
@@ -302,7 +415,10 @@ pub mod kern {
                         for dz in 0..2 {
                             for dy in 0..2 {
                                 for dx in 0..2 {
-                                    g[dz * 4 + dy * 2 + dx] += go * input[ci * n + (2 * x + dx) + nx * ((2 * y + dy) + ny * (2 * z + dz))];
+                                    g[dz * 4 + dy * 2 + dx] += go
+                                        * input[ci * n
+                                            + (2 * x + dx)
+                                            + nx * ((2 * y + dy) + ny * (2 * z + dz))];
                                 }
                             }
                         }
@@ -312,7 +428,16 @@ pub mod kern {
         });
     }
 
-    pub fn conv1_fwd(input: &[f32], cin: usize, out: &mut [f32], cout: usize, n: usize, w: &[f32], b: &[f32], act: bool) {
+    pub fn conv1_fwd(
+        input: &[f32],
+        cin: usize,
+        out: &mut [f32],
+        cout: usize,
+        n: usize,
+        w: &[f32],
+        b: &[f32],
+        act: bool,
+    ) {
         out.par_chunks_mut(n).enumerate().for_each(|(co, o)| {
             o.fill(b[co]);
             for ci in 0..cin {
@@ -332,7 +457,17 @@ pub mod kern {
         let _ = cout;
     }
 
-    pub fn conv1_bwd(input: Option<&[f32]>, gin: Option<&mut [f32]>, gout: &[f32], cin: usize, cout: usize, n: usize, w: &[f32], gw: &mut [f32], gb: &mut [f32]) {
+    pub fn conv1_bwd(
+        input: Option<&[f32]>,
+        gin: Option<&mut [f32]>,
+        gout: &[f32],
+        cin: usize,
+        cout: usize,
+        n: usize,
+        w: &[f32],
+        gw: &mut [f32],
+        gb: &mut [f32],
+    ) {
         if let Some(gin) = gin {
             gin.par_chunks_mut(n).enumerate().for_each(|(ci, g)| {
                 for co in 0..cout {
@@ -350,7 +485,10 @@ pub mod kern {
             for co in 0..cout {
                 for ci in 0..cin {
                     let mut s = 0.0f32;
-                    for (&a, &b) in gout[co * n..(co + 1) * n].iter().zip(&input[ci * n..(ci + 1) * n]) {
+                    for (&a, &b) in gout[co * n..(co + 1) * n]
+                        .iter()
+                        .zip(&input[ci * n..(ci + 1) * n])
+                    {
                         s += a * b;
                     }
                     gw[co * cin + ci] += s;
@@ -391,9 +529,23 @@ impl NetConfig {
         NetConfig::basic(vec![4, 8, 16, 24], vec![1; 4], vec![1; 4], 10)
     }
     /// 3x3x3 convs everywhere, average pooling, no delta output.
-    pub fn basic(widths: Vec<usize>, enc_convs: Vec<usize>, dec_convs: Vec<usize>, in_ch: usize) -> NetConfig {
+    pub fn basic(
+        widths: Vec<usize>,
+        enc_convs: Vec<usize>,
+        dec_convs: Vec<usize>,
+        in_ch: usize,
+    ) -> NetConfig {
         let l = widths.len();
-        NetConfig { widths, enc_convs, dec_convs, in_ch, up_mode: 0, ks: vec![3; l], down_conv: false, delta: false }
+        NetConfig {
+            widths,
+            enc_convs,
+            dec_convs,
+            in_ch,
+            up_mode: 0,
+            ks: vec![3; l],
+            down_conv: false,
+            delta: false,
+        }
     }
     fn legacy(&self) -> bool {
         !self.delta && !self.down_conv && self.ks.iter().all(|&k| k == 3)
@@ -413,10 +565,25 @@ pub struct LayerSpec {
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
-    Conv { l: usize, i: usize, o: usize, act: bool },
-    Pool { i: usize, o: usize },
-    Up { i: usize, o: usize },
-    Cat { a: usize, b: usize, o: usize },
+    Conv {
+        l: usize,
+        i: usize,
+        o: usize,
+        act: bool,
+    },
+    Pool {
+        i: usize,
+        o: usize,
+    },
+    Up {
+        i: usize,
+        o: usize,
+    },
+    Cat {
+        a: usize,
+        b: usize,
+        o: usize,
+    },
 }
 
 struct Plan {
@@ -427,7 +594,9 @@ struct Plan {
 
 fn build(cfg: &NetConfig) -> (Vec<LayerSpec>, Plan) {
     let lv = cfg.levels();
-    assert!(lv >= 1 && cfg.enc_convs.len() == lv && cfg.dec_convs.len() == lv && cfg.ks.len() == lv);
+    assert!(
+        lv >= 1 && cfg.enc_convs.len() == lv && cfg.dec_convs.len() == lv && cfg.ks.len() == lv
+    );
     assert!(cfg.enc_convs.iter().all(|&n| n >= 1) && cfg.ks.iter().all(|&k| k == 1 || k == 3));
     let mut layers: Vec<LayerSpec> = vec![];
     let mut ops = vec![];
@@ -435,43 +604,99 @@ fn build(cfg: &NetConfig) -> (Vec<LayerSpec>, Plan) {
     let mut cur = 0usize;
     let mut skips = vec![];
     let mut off = 0usize;
-    let mut add_conv = |layers: &mut Vec<LayerSpec>, tens: &mut Vec<(usize, usize)>, ops: &mut Vec<Op>, cur: &mut usize, cout: usize, k: usize, act: bool, level: usize| {
+    let mut add_conv = |layers: &mut Vec<LayerSpec>,
+                        tens: &mut Vec<(usize, usize)>,
+                        ops: &mut Vec<Op>,
+                        cur: &mut usize,
+                        cout: usize,
+                        k: usize,
+                        act: bool,
+                        level: usize| {
         let cin = tens[*cur].0;
         let w_off = off;
         let b_off = w_off + cout * cin * k * k * k;
         off = b_off + cout;
-        layers.push(LayerSpec { cin, cout, k, w_off, b_off, level });
+        layers.push(LayerSpec {
+            cin,
+            cout,
+            k,
+            w_off,
+            b_off,
+            level,
+        });
         tens.push((cout, level));
         let o = tens.len() - 1;
-        ops.push(Op::Conv { l: layers.len() - 1, i: *cur, o, act });
+        ops.push(Op::Conv {
+            l: layers.len() - 1,
+            i: *cur,
+            o,
+            act,
+        });
         *cur = o;
     };
     for l in 0..lv {
         let mut n_enc = cfg.enc_convs[l];
         if l > 0 {
             if cfg.down_conv {
-                add_conv(&mut layers, &mut tens, &mut ops, &mut cur, cfg.widths[l], 2, true, l);
+                add_conv(
+                    &mut layers,
+                    &mut tens,
+                    &mut ops,
+                    &mut cur,
+                    cfg.widths[l],
+                    2,
+                    true,
+                    l,
+                );
                 n_enc -= 1;
             } else {
                 tens.push((tens[cur].0, l));
-                ops.push(Op::Pool { i: cur, o: tens.len() - 1 });
+                ops.push(Op::Pool {
+                    i: cur,
+                    o: tens.len() - 1,
+                });
                 cur = tens.len() - 1;
             }
         }
         for _ in 0..n_enc {
-            add_conv(&mut layers, &mut tens, &mut ops, &mut cur, cfg.widths[l], cfg.ks[l], true, l);
+            add_conv(
+                &mut layers,
+                &mut tens,
+                &mut ops,
+                &mut cur,
+                cfg.widths[l],
+                cfg.ks[l],
+                true,
+                l,
+            );
         }
         skips.push(cur);
     }
     for l in (0..lv.saturating_sub(1)).rev() {
         tens.push((tens[cur].0, l));
-        ops.push(Op::Up { i: cur, o: tens.len() - 1 });
+        ops.push(Op::Up {
+            i: cur,
+            o: tens.len() - 1,
+        });
         let up = tens.len() - 1;
         tens.push((tens[skips[l]].0 + tens[up].0, l));
-        ops.push(Op::Cat { a: skips[l], b: up, o: tens.len() - 1 });
+        ops.push(Op::Cat {
+            a: skips[l],
+            b: up,
+            o: tens.len() - 1,
+        });
         cur = tens.len() - 1;
         for _ in 0..cfg.dec_convs[l] {
-            add_conv(&mut layers, &mut tens, &mut ops, &mut cur, cfg.widths[l], cfg.ks[l], true, l);
+            add_conv(
+                &mut layers,
+                &mut tens,
+                &mut ops,
+                &mut cur,
+                cfg.widths[l],
+                cfg.ks[l],
+                true,
+                l,
+            );
         }
     }
     add_conv(&mut layers, &mut tens, &mut ops, &mut cur, 1, 1, false, 0);
@@ -481,12 +706,18 @@ fn build(cfg: &NetConfig) -> (Vec<LayerSpec>, Plan) {
 /// Multiply-accumulates per full-resolution cell for one forward pass.
 pub fn macs_per_cell(cfg: &NetConfig) -> f64 {
     let (layers, _) = build(cfg);
-    layers.iter().map(|l| (l.cin * l.cout * l.k * l.k * l.k) as f64 / 8f64.powi(l.level as i32)).sum()
+    layers
+        .iter()
+        .map(|l| (l.cin * l.cout * l.k * l.k * l.k) as f64 / 8f64.powi(l.level as i32))
+        .sum()
 }
 
 pub fn param_count(cfg: &NetConfig) -> usize {
     let (layers, _) = build(cfg);
-    layers.iter().map(|l| l.cin * l.cout * l.k * l.k * l.k + l.cout).sum()
+    layers
+        .iter()
+        .map(|l| l.cin * l.cout * l.k * l.k * l.k + l.cout)
+        .sum()
 }
 
 // ---------------------------------------------------------------- net
@@ -518,7 +749,8 @@ impl Net {
             if i + 1 == layers.len() {
                 continue;
             }
-            let std = (2.0 / ((1.0 + (SLOPE * SLOPE) as f64) * (l.cin * l.k * l.k * l.k) as f64)).sqrt() as f32;
+            let std = (2.0 / ((1.0 + (SLOPE * SLOPE) as f64) * (l.cin * l.k * l.k * l.k) as f64))
+                .sqrt() as f32;
             for w in &mut theta[l.w_off..l.b_off] {
                 *w = rng.normal() * std;
             }
@@ -532,7 +764,11 @@ impl Net {
 
     /// Forward pass. `feats`: `[in_ch][n]`, `mask`: 1 on FLUID cells. Returns the cache (output = last tensor).
     pub fn forward_cache(&self, feats: &[f32], mask: &[f32], dims: [usize; 3]) -> Cache {
-        assert!(dims.iter().all(|&d| d % (1 << (self.cfg.levels() - 1)) == 0), "dims must be divisible by 2^(levels-1)");
+        assert!(
+            dims.iter()
+                .all(|&d| d % (1 << (self.cfg.levels() - 1)) == 0),
+            "dims must be divisible by 2^(levels-1)"
+        );
         let (_, plan) = build(&self.cfg);
         let n = dims[0] * dims[1] * dims[2];
         assert_eq!(feats.len(), self.cfg.in_ch * n);
@@ -558,7 +794,16 @@ impl Net {
                     } else if ls.k == 3 {
                         kern::conv3_fwd(&a[i], ls.cin, &mut b[0], ls.cout, d, w, bias, act);
                     } else {
-                        kern::conv1_fwd(&a[i], ls.cin, &mut b[0], ls.cout, d[0] * d[1] * d[2], w, bias, act);
+                        kern::conv1_fwd(
+                            &a[i],
+                            ls.cin,
+                            &mut b[0],
+                            ls.cout,
+                            d[0] * d[1] * d[2],
+                            w,
+                            bias,
+                            act,
+                        );
                     }
                 }
                 Op::Pool { i, o } => {
@@ -608,10 +853,14 @@ impl Net {
     pub fn backward(&self, cache: &Cache, mask: &[f32], gq: &[f32], grad: &mut [f32]) {
         let (_, plan) = build(&self.cfg);
         let dims = cache.dims;
-        let mut g: Vec<Vec<f32>> = plan.tens.iter().map(|&(c, l)| {
-            let d = lvl_dims(dims, l);
-            vec![0.0f32; c * d[0] * d[1] * d[2]]
-        }).collect();
+        let mut g: Vec<Vec<f32>> = plan
+            .tens
+            .iter()
+            .map(|&(c, l)| {
+                let d = lvl_dims(dims, l);
+                vec![0.0f32; c * d[0] * d[1] * d[2]]
+            })
+            .collect();
         let last = g.len() - 1;
         for (i, v) in g[last].iter_mut().enumerate() {
             *v = gq[i] * mask[i];
@@ -635,13 +884,37 @@ impl Net {
                     let gb = &mut rest[..ls.cout];
                     let w = &self.theta[ls.w_off..ls.b_off];
                     let need_in = i != 0;
-                    let gin = if need_in { Some(g[i].as_mut_slice()) } else { None };
+                    let gin = if need_in {
+                        Some(g[i].as_mut_slice())
+                    } else {
+                        None
+                    };
                     if ls.k == 2 {
                         kern::conv2s_bwd(&cache.tens[i], gin, &gout, ls.cin, ls.cout, d, w, gw, gb);
                     } else if ls.k == 3 {
-                        kern::conv3_bwd(Some(&cache.tens[i]), gin, &gout, ls.cin, ls.cout, d, w, gw, gb);
+                        kern::conv3_bwd(
+                            Some(&cache.tens[i]),
+                            gin,
+                            &gout,
+                            ls.cin,
+                            ls.cout,
+                            d,
+                            w,
+                            gw,
+                            gb,
+                        );
                     } else {
-                        kern::conv1_bwd(Some(&cache.tens[i]), gin, &gout, ls.cin, ls.cout, n, w, gw, gb);
+                        kern::conv1_bwd(
+                            Some(&cache.tens[i]),
+                            gin,
+                            &gout,
+                            ls.cin,
+                            ls.cout,
+                            n,
+                            w,
+                            gw,
+                            gb,
+                        );
                     }
                 }
                 Op::Pool { i, o } => {
@@ -675,7 +948,11 @@ impl Net {
     /// (u32 cin, cout, k) followed by weights `[cout][cin][kz][ky][kx]` and biases, all f32 LE.
     pub fn to_bytes(&self) -> Vec<u8> {
         let v2 = !self.cfg.legacy();
-        let mut b = if v2 { b"NFW2".to_vec() } else { b"NFW1".to_vec() };
+        let mut b = if v2 {
+            b"NFW2".to_vec()
+        } else {
+            b"NFW1".to_vec()
+        };
         let mut put = |v: usize| b.extend_from_slice(&(v as u32).to_le_bytes());
         put(self.cfg.levels());
         for &w in &self.cfg.widths {
@@ -739,7 +1016,9 @@ impl Net {
             let flags = get(&mut pos)?;
             cfg.delta = flags & 1 != 0;
             cfg.down_conv = flags & 2 != 0;
-            cfg.ks = (0..lv).map(|_| get(&mut pos)).collect::<Result<Vec<_>, _>>()?;
+            cfg.ks = (0..lv)
+                .map(|_| get(&mut pos))
+                .collect::<Result<Vec<_>, _>>()?;
         }
         let (layers, _) = build(&cfg);
         if get(&mut pos)? != layers.len() {
@@ -875,7 +1154,14 @@ pub struct Adam {
 
 impl Adam {
     pub fn new(n: usize) -> Adam {
-        Adam { m: vec![0.0; n], v: vec![0.0; n], t: 0, b1: 0.9, b2: 0.999, eps: 1e-8 }
+        Adam {
+            m: vec![0.0; n],
+            v: vec![0.0; n],
+            t: 0,
+            b1: 0.9,
+            b2: 0.999,
+            eps: 1e-8,
+        }
     }
     pub fn step(&mut self, theta: &mut [f32], grad: &[f32], lr: f32) {
         self.t += 1;
@@ -968,10 +1254,17 @@ pub fn normalize_mode(c: &Case, delta: bool) -> (Case, Norm) {
             }
         }
     }
-    let norm = Norm { sd: if sd > 0.0 { sd } else { 1.0 }, bmax: if bmax > 0.0 { bmax } else { 1.0 } };
+    let norm = Norm {
+        sd: if sd > 0.0 { sd } else { 1.0 },
+        bmax: if bmax > 0.0 { bmax } else { 1.0 },
+    };
     let mut o = c.clone();
     let inv_b = 1.0 / norm.bmax;
-    for v in o.bx.iter_mut().chain(o.by.iter_mut()).chain(o.bz.iter_mut()) {
+    for v in
+        o.bx.iter_mut()
+            .chain(o.by.iter_mut())
+            .chain(o.bz.iter_mut())
+    {
         *v *= inv_b;
     }
     let qs = 1.0 / norm.q_scale();
@@ -1034,12 +1327,21 @@ mod tests {
     #[test]
     fn shapes_and_zero_init() {
         let net = Net::new(NetConfig::default_cfg(), 1);
-        let g = generate(1, &GenConfig { solve: false, ..GenConfig::train([16, 16, 16]) });
+        let g = generate(
+            1,
+            &GenConfig {
+                solve: false,
+                ..GenConfig::train([16, 16, 16])
+            },
+        );
         let (cn, _) = normalize(&g.case);
         let f = features(&cn, 10);
         let q = net.forward(&f, &fluid_mask(&cn), cn.dims);
         assert_eq!(q.len(), 16 * 16 * 16);
-        assert!(q.iter().all(|&v| v == 0.0), "last layer is zero-initialised");
+        assert!(
+            q.iter().all(|&v| v == 0.0),
+            "last layer is zero-initialised"
+        );
         assert!(net.param_count() == param_count(&net.cfg));
     }
 
@@ -1065,12 +1367,24 @@ mod tests {
                             for kz in 0..3 {
                                 for ky in 0..3 {
                                     for kx in 0..3 {
-                                        let (xx, yy, zz) = (x as isize + kx as isize - 1, y as isize + ky as isize - 1, z as isize + kz as isize - 1);
-                                        if xx < 0 || yy < 0 || zz < 0 || xx >= d[0] as isize || yy >= d[1] as isize || zz >= d[2] as isize {
+                                        let (xx, yy, zz) = (
+                                            x as isize + kx as isize - 1,
+                                            y as isize + ky as isize - 1,
+                                            z as isize + kz as isize - 1,
+                                        );
+                                        if xx < 0
+                                            || yy < 0
+                                            || zz < 0
+                                            || xx >= d[0] as isize
+                                            || yy >= d[1] as isize
+                                            || zz >= d[2] as isize
+                                        {
                                             continue;
                                         }
                                         s += w[((co * cin + ci) * 3 + kz) * 9 + ky * 3 + kx]
-                                            * inp[ci * n + xx as usize + d[0] * (yy as usize + d[1] * zz as usize)];
+                                            * inp[ci * n
+                                                + xx as usize
+                                                + d[0] * (yy as usize + d[1] * zz as usize)];
                                     }
                                 }
                             }
@@ -1104,7 +1418,13 @@ mod tests {
                 }
             }
         }
-        let g = generate(2, &GenConfig { solve: false, ..GenConfig::train([8, 8, 8]) });
+        let g = generate(
+            2,
+            &GenConfig {
+                solve: false,
+                ..GenConfig::train([8, 8, 8])
+            },
+        );
         let (cn, _) = normalize(&g.case);
         let feats = features(&cn, 10);
         let mask = fluid_mask(&cn);
@@ -1132,7 +1452,11 @@ mod tests {
             checked += 1;
             if rel > 1e-2 {
                 bad += 1;
-                let ly = net.layers.iter().position(|l| i >= l.w_off && i < l.b_off + l.cout).unwrap();
+                let ly = net
+                    .layers
+                    .iter()
+                    .position(|l| i >= l.w_off && i < l.b_off + l.cout)
+                    .unwrap();
                 eprintln!("  param {i} layer {ly} fd {fd:.4e} an {an:.4e} rel {rel:.2e}");
             }
         }
@@ -1155,7 +1479,6 @@ mod tests {
         assert!(Net::from_bytes(&b[..b.len() - 3]).is_err());
     }
 
-
     #[test]
     fn nfw2_round_trip_delta_downconv() {
         let mut cfg = NetConfig::basic(vec![4, 6, 8, 12], vec![1; 4], vec![1; 4], 11);
@@ -1172,9 +1495,16 @@ mod tests {
         let n2 = Net::from_bytes(&b).unwrap();
         assert_eq!(n2.cfg, net.cfg);
         assert_eq!(n2.theta, net.theta);
-        assert!((macs_per_cell(&net.cfg) - 470.0).abs() < 1.0, "{}", macs_per_cell(&net.cfg));
+        assert!(
+            (macs_per_cell(&net.cfg) - 470.0).abs() < 1.0,
+            "{}",
+            macs_per_cell(&net.cfg)
+        );
         // legacy configs still write NFW1
-        assert_eq!(&Net::new(NetConfig::default_cfg(), 1).to_bytes()[0..4], b"NFW1");
+        assert_eq!(
+            &Net::new(NetConfig::default_cfg(), 1).to_bytes()[0..4],
+            b"NFW1"
+        );
         // delta output with a zero last layer returns exactly the warm start
         let g = generate(3, &GenConfig::train([16, 16, 16]));
         let (cn, _) = normalize_mode(&g.case, true);

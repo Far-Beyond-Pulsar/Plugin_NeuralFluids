@@ -26,7 +26,11 @@ impl KernelSet for Pipes {
 const SOURCE: &str = include_str!("../shaders/liquid.wgsl");
 
 /// The common section, the snippets by name and the kernels `(name, buffers, body)` of the source.
-type Sections = (String, HashMap<String, String>, Vec<(String, usize, String)>);
+type Sections = (
+    String,
+    HashMap<String, String>,
+    Vec<(String, usize, String)>,
+);
 
 fn sections(src: &str) -> Sections {
     let mut common = String::new();
@@ -80,7 +84,12 @@ fn expand(body: &str, snippets: &HashMap<String, String>) -> String {
         } else if let Some(r) = line.trim().strip_prefix("// SAMP ") {
             let mut it = r.split_whitespace();
             let (name, arr, comp) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
-            out.push_str(&snippets["samp"].replace("SN_NAME", name).replace("SN_ARR", arr).replace("SN_COMP", comp));
+            out.push_str(
+                &snippets["samp"]
+                    .replace("SN_NAME", name)
+                    .replace("SN_ARR", arr)
+                    .replace("SN_COMP", comp),
+            );
         } else {
             out.push_str(line);
             out.push('\n');
@@ -109,7 +118,11 @@ impl Pipes {
             .into_iter()
             .map(|(name, nbuf, body)| {
                 // the solver's collider record (one definition) after the common section
-                let src = format!("{common}\n{}\n{}", nf_solver::kernels::COLLIDER_WGSL, expand(&body, &snippets));
+                let src = format!(
+                    "{common}\n{}\n{}",
+                    nf_solver::kernels::COLLIDER_WGSL,
+                    expand(&body, &snippets)
+                );
                 (name, nbuf, with_prelude(src))
             })
             .collect()

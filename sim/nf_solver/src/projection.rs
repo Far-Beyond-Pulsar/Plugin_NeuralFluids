@@ -27,12 +27,22 @@ use wgpu::{Buffer, CommandEncoder};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ProjectionKind {
-    Jacobi { iters: u32 },
-    Rbgs { iters: u32 },
-    Multigrid { vcycles: u32, pre: u32, post: u32 },
+    Jacobi {
+        iters: u32,
+    },
+    Rbgs {
+        iters: u32,
+    },
+    Multigrid {
+        vcycles: u32,
+        pre: u32,
+        post: u32,
+    },
     /// A network pass (installed with `set_neural_pass`) writes `q` from `D`, then `polish_sweeps` RBGS sweeps
     /// (warm started from the network output) finish. Returns `NeuralUnavailable` until a pass is installed.
-    Neural { polish_sweeps: u32 },
+    Neural {
+        polish_sweeps: u32,
+    },
     /// GPU preconditioned CG to a relative residual of 1e-6 (reference mode, tests).
     Exact,
 }
@@ -44,7 +54,10 @@ pub enum ProjectionError {
 }
 impl std::fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "neural projection is not implemented in nf_solver: no NeuralPass installed")
+        write!(
+            f,
+            "neural projection is not implemented in nf_solver: no NeuralPass installed"
+        )
     }
 }
 impl std::error::Error for ProjectionError {}
@@ -127,7 +140,10 @@ pub struct Projection {
 }
 
 fn p3(d: [u32; 3]) -> Params {
-    Params { d: [d[0], d[1], d[2], 0], ..Default::default() }
+    Params {
+        d: [d[0], d[1], d[2], 0],
+        ..Default::default()
+    }
 }
 fn cells(d: [u32; 3]) -> u32 {
     d[0] * d[1] * d[2]
@@ -149,18 +165,44 @@ impl<'a> Hier<'a> {
             return self.fine;
         }
         let v = &self.levels[l - 1];
-        LRef { dims: v.dims, label: &v.label, bx: &v.bx, by: &v.by, bz: &v.bz, q: &v.q, rhs: &v.rhs }
+        LRef {
+            dims: v.dims,
+            label: &v.label,
+            bx: &v.bx,
+            by: &v.by,
+            bz: &v.bz,
+            q: &v.q,
+            rhs: &v.rhs,
+        }
     }
 }
 
 fn refs<'a>(levels: &'a [Level], g: &'a MacBuffers, q0: &'a Buffer, rhs0: &'a Buffer) -> Hier<'a> {
-    Hier { fine: LRef { dims: g.dims, label: &g.label, bx: &g.bx, by: &g.by, bz: &g.bz, q: q0, rhs: rhs0 }, levels }
+    Hier {
+        fine: LRef {
+            dims: g.dims,
+            label: &g.label,
+            bx: &g.bx,
+            by: &g.by,
+            bz: &g.bz,
+            q: q0,
+            rhs: rhs0,
+        },
+        levels,
+    }
 }
 
 /// (indirect-argument buffer, byte offset) of a gated dispatch (multigrid early-out).
 type Gate<'a> = Option<(&'a Buffer, u64)>;
 
-fn gdispatch<P: ComputeRecorder>(rec: &mut Rec<P>, k: &'static str, bufs: &[&Buffer], p: Params, groups: [u32; 3], gate: Gate) {
+fn gdispatch<P: ComputeRecorder>(
+    rec: &mut Rec<P>,
+    k: &'static str,
+    bufs: &[&Buffer],
+    p: Params,
+    groups: [u32; 3],
+    gate: Gate,
+) {
     match gate {
         Some((b, off)) => rec.dispatch_indirect(k, bufs, p, b, off),
         None => rec.dispatch(k, bufs, p, groups),
@@ -170,7 +212,14 @@ fn gdispatch<P: ComputeRecorder>(rec: &mut Rec<P>, k: &'static str, bufs: &[&Buf
 fn rbgs<P: ComputeRecorder>(rec: &mut Rec<P>, l: &LRef, color: u32, gate: Gate) {
     let mut p = p3(l.dims);
     p.a[0] = color;
-    gdispatch(rec, "rbgs", &[l.label, l.bx, l.by, l.bz, l.q, l.rhs], p, groups3([l.dims[0].div_ceil(2), l.dims[1], l.dims[2]]), gate);
+    gdispatch(
+        rec,
+        "rbgs",
+        &[l.label, l.bx, l.by, l.bz, l.q, l.rhs],
+        p,
+        groups3([l.dims[0].div_ceil(2), l.dims[1], l.dims[2]]),
+        gate,
+    );
 }
 
 /// Labels and face coefficients of every coarse level. Dispatch k makes the coefficients of level k (k >= 1) and the
@@ -190,12 +239,36 @@ fn coarsen<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier) {
         let next = if has_label { r.at(k + 1) } else { r.at(k - 1) };
         let nn = if has_label { next.dims } else { [0; 3] };
         let p = Params {
-            d: [fine.dims[0], fine.dims[1], fine.dims[2], has_beta as u32 | (has_label as u32) << 1],
+            d: [
+                fine.dims[0],
+                fine.dims[1],
+                fine.dims[2],
+                has_beta as u32 | (has_label as u32) << 1,
+            ],
             a: [cur.dims[0], cur.dims[1], cur.dims[2], 0],
-            g: [f32::from_bits(nn[0]), f32::from_bits(nn[1]), f32::from_bits(nn[2]), 0.0],
+            g: [
+                f32::from_bits(nn[0]),
+                f32::from_bits(nn[1]),
+                f32::from_bits(nn[2]),
+                0.0,
+            ],
             ..Default::default()
         };
-        rec.dispatch("coarsen", &[cur.label, fine.bx, fine.by, fine.bz, coarse_b.bx, coarse_b.by, coarse_b.bz, next.label], p, groups3([cur.dims[0] + 1, cur.dims[1] + 1, cur.dims[2] + 1]));
+        rec.dispatch(
+            "coarsen",
+            &[
+                cur.label,
+                fine.bx,
+                fine.by,
+                fine.bz,
+                coarse_b.bx,
+                coarse_b.by,
+                coarse_b.bz,
+                next.label,
+            ],
+            p,
+            groups3([cur.dims[0] + 1, cur.dims[1] + 1, cur.dims[2] + 1]),
+        );
     }
 }
 
@@ -215,7 +288,14 @@ fn restrict<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier, l: usize, gate: Gate
     let (f, c) = (&r.at(l), &r.at(l + 1));
     let mut p = p3(f.dims);
     p.a = [c.dims[0], c.dims[1], c.dims[2], 0];
-    gdispatch(rec, "resid_restrict", &[f.label, f.bx, f.by, f.bz, f.q, f.rhs, c.rhs, c.q], p, groups3(c.dims), gate);
+    gdispatch(
+        rec,
+        "resid_restrict",
+        &[f.label, f.bx, f.by, f.bz, f.q, f.rhs, c.rhs, c.q],
+        p,
+        groups3(c.dims),
+        gate,
+    );
 }
 
 fn prolong<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier, l: usize, damp: f32, gate: Gate) {
@@ -223,7 +303,14 @@ fn prolong<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier, l: usize, damp: f32, 
     let mut p = p3(f.dims);
     p.a = [c.dims[0], c.dims[1], c.dims[2], 0];
     p.f[0] = damp;
-    gdispatch(rec, "prolong", &[f.label, f.bx, f.by, f.bz, f.q, c.label, c.q], p, groups3(f.dims), gate);
+    gdispatch(
+        rec,
+        "prolong",
+        &[f.label, f.bx, f.by, f.bz, f.q, c.label, c.q],
+        p,
+        groups3(f.dims),
+        gate,
+    );
 }
 
 /// One multigrid cycle starting at level `l` (V when `w_levels == 0`; the dispatch order of the V case is the
@@ -235,7 +322,14 @@ fn cycle<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier, l: usize, c: &CyCfg) {
         let cl = &r.at(last);
         let mut p = p3(cl.dims);
         p.a[0] = c.sweeps;
-        gdispatch(rec, "coarse_solve", &[cl.label, cl.bx, cl.by, cl.bz, cl.q, cl.rhs], p, [1, 1, 1], g(0));
+        gdispatch(
+            rec,
+            "coarse_solve",
+            &[cl.label, cl.bx, cl.by, cl.bz, cl.q, cl.rhs],
+            p,
+            [1, 1, 1],
+            g(0),
+        );
         return;
     }
     for _ in 0..c.pre {
@@ -269,19 +363,57 @@ fn half_res_solve<P: ComputeRecorder>(rec: &mut Rec<P>, r: &Hier, h: HalfRes, c:
 
 /// `cycles` cycles, each skipped (zero-size indirect dispatches) once the relative residual of `A q = D`
 /// is below `tol`; the decision is made on the GPU, no readback.
-fn gated_cycles<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, r: &Hier, aux: &Aux, cycles: u32, tol: f32, c: &CyCfg) {
+fn gated_cycles<P: ComputeRecorder>(
+    rec: &mut Rec<P>,
+    g: &MacBuffers,
+    r: &Hier,
+    aux: &Aux,
+    cycles: u32,
+    tol: f32,
+    c: &CyCfg,
+) {
     let n = cells(g.dims);
     let nd = groups1(n)[0];
-    let dp = Params { d: [n, 0, 0, 0], ..Default::default() };
-    let sc = |op: u32| Params { a: [op, nd, 0, 0], f: [tol * tol, 0.0, 0.0, 0.0], ..Default::default() };
-    rec.dispatch("dot2", &[&g.d, &g.d, &g.d, &g.d, &aux.partial], dp, groups1(n));
+    let dp = Params {
+        d: [n, 0, 0, 0],
+        ..Default::default()
+    };
+    let sc = |op: u32| Params {
+        a: [op, nd, 0, 0],
+        f: [tol * tol, 0.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    rec.dispatch(
+        "dot2",
+        &[&g.d, &g.d, &g.d, &g.d, &aux.partial],
+        dp,
+        groups1(n),
+    );
     rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(1), [1, 1, 1]);
     let gate = Some(&aux.gate_args);
     for _ in 0..cycles {
-        rec.dispatch("residual", &[&g.label, &g.bx, &g.by, &g.bz, &g.q, &g.d, &g.r], p3(g.dims), groups3(g.dims));
-        rec.dispatch("dot2", &[&g.r, &g.r, &g.r, &g.r, &aux.partial], dp, groups1(n));
+        rec.dispatch(
+            "residual",
+            &[&g.label, &g.bx, &g.by, &g.bz, &g.q, &g.d, &g.r],
+            p3(g.dims),
+            groups3(g.dims),
+        );
+        rec.dispatch(
+            "dot2",
+            &[&g.r, &g.r, &g.r, &g.r, &aux.partial],
+            dp,
+            groups1(n),
+        );
         rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(2), [1, 1, 1]);
-        rec.dispatch("gate_args", &[&aux.gate_full, &aux.gate_args, &aux.scal], Params { d: [aux.slots * 3, 0, 0, 0], ..Default::default() }, [(aux.slots * 3).div_ceil(64), 1, 1]);
+        rec.dispatch(
+            "gate_args",
+            &[&aux.gate_full, &aux.gate_args, &aux.scal],
+            Params {
+                d: [aux.slots * 3, 0, 0, 0],
+                ..Default::default()
+            },
+            [(aux.slots * 3).div_ceil(64), 1, 1],
+        );
         cycle(rec, r, 0, &CyCfg { gate, ..*c });
     }
 }
@@ -289,9 +421,33 @@ fn gated_cycles<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, r: &Hier, 
 fn mean_sub<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, aux: &Aux, a: &Buffer) {
     let n = cells(g.dims);
     let gp = groups1(n)[0];
-    rec.dispatch("sum_reduce", &[&g.label, a, &aux.partial], Params { d: [n, 0, 0, 0], ..Default::default() }, groups1(n));
-    rec.dispatch("scalar", &[&aux.partial, &aux.scal], Params { a: [0, gp, 0, 0], ..Default::default() }, [1, 1, 1]);
-    rec.dispatch("sub_mean", &[&g.label, a, &aux.scal], Params { d: [n, 0, 0, 0], ..Default::default() }, groups1(n));
+    rec.dispatch(
+        "sum_reduce",
+        &[&g.label, a, &aux.partial],
+        Params {
+            d: [n, 0, 0, 0],
+            ..Default::default()
+        },
+        groups1(n),
+    );
+    rec.dispatch(
+        "scalar",
+        &[&aux.partial, &aux.scal],
+        Params {
+            a: [0, gp, 0, 0],
+            ..Default::default()
+        },
+        [1, 1, 1],
+    );
+    rec.dispatch(
+        "sub_mean",
+        &[&g.label, a, &aux.scal],
+        Params {
+            d: [n, 0, 0, 0],
+            ..Default::default()
+        },
+        groups1(n),
+    );
 }
 
 fn jacobi<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, iters: u32, omega: f32) {
@@ -299,46 +455,124 @@ fn jacobi<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, iters: u32, omeg
     p.f[0] = omega;
     let gr = groups3(g.dims);
     for it in 0..iters {
-        let (a, b) = if it % 2 == 0 { (&g.q, &g.tmp) } else { (&g.tmp, &g.q) };
-        rec.dispatch("jacobi", &[&g.label, &g.bx, &g.by, &g.bz, a, b, &g.d], p, gr);
+        let (a, b) = if it % 2 == 0 {
+            (&g.q, &g.tmp)
+        } else {
+            (&g.tmp, &g.q)
+        };
+        rec.dispatch(
+            "jacobi",
+            &[&g.label, &g.bx, &g.by, &g.bz, a, b, &g.d],
+            p,
+            gr,
+        );
     }
     if iters % 2 == 1 {
         rec.copy(&g.tmp, &g.q, cells(g.dims));
     }
 }
 
-fn pcg<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, levels: &[Level], aux: &Aux, iters: u32, tol: f32, sweeps: u32) {
+fn pcg<P: ComputeRecorder>(
+    rec: &mut Rec<P>,
+    g: &MacBuffers,
+    levels: &[Level],
+    aux: &Aux,
+    iters: u32,
+    tol: f32,
+    sweeps: u32,
+) {
     let n = cells(g.dims);
     let nd = groups1(n)[0];
     let ga = groups3(g.dims);
     let na = ga[0] * ga[1] * ga[2];
-    let dp = Params { d: [n, 0, 0, 0], ..Default::default() };
-    let sc = |op: u32, count: u32| Params { a: [op, count, 0, 0], f: [tol * tol, 0.0, 0.0, 0.0], ..Default::default() };
+    let dp = Params {
+        d: [n, 0, 0, 0],
+        ..Default::default()
+    };
+    let sc = |op: u32, count: u32| Params {
+        a: [op, count, 0, 0],
+        f: [tol * tol, 0.0, 0.0, 0.0],
+        ..Default::default()
+    };
     let rf = refs(levels, g, &g.z, &g.r);
     coarsen(rec, &rf);
-    rec.dispatch("dot2", &[&g.d, &g.d, &g.d, &g.d, &aux.partial], dp, groups1(n));
+    rec.dispatch(
+        "dot2",
+        &[&g.d, &g.d, &g.d, &g.d, &aux.partial],
+        dp,
+        groups1(n),
+    );
     rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(1, nd), [1, 1, 1]);
-    rec.dispatch("residual", &[&g.label, &g.bx, &g.by, &g.bz, &g.q, &g.d, &g.r], p3(g.dims), ga);
+    rec.dispatch(
+        "residual",
+        &[&g.label, &g.bx, &g.by, &g.bz, &g.q, &g.d, &g.r],
+        p3(g.dims),
+        ga,
+    );
     rec.fill(&g.z, n, 0.0);
-    cycle(rec, &rf, 0, &CyCfg { pre: 2, post: 2, sweeps, damp: 1.0, w_levels: 0, gate: None });
+    cycle(
+        rec,
+        &rf,
+        0,
+        &CyCfg {
+            pre: 2,
+            post: 2,
+            sweeps,
+            damp: 1.0,
+            w_levels: 0,
+            gate: None,
+        },
+    );
     if g.singular {
         mean_sub(rec, g, aux, &g.z);
     }
     rec.copy(&g.z, &g.pd, n);
-    rec.dispatch("dot2", &[&g.r, &g.z, &g.r, &g.r, &aux.partial], dp, groups1(n));
+    rec.dispatch(
+        "dot2",
+        &[&g.r, &g.z, &g.r, &g.r, &aux.partial],
+        dp,
+        groups1(n),
+    );
     rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(2, nd), [1, 1, 1]);
     for _ in 0..iters {
-        rec.dispatch("apply_dot", &[&g.label, &g.bx, &g.by, &g.bz, &g.pd, &g.ap, &aux.partial], p3(g.dims), ga);
+        rec.dispatch(
+            "apply_dot",
+            &[&g.label, &g.bx, &g.by, &g.bz, &g.pd, &g.ap, &aux.partial],
+            p3(g.dims),
+            ga,
+        );
         rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(3, na), [1, 1, 1]);
-        rec.dispatch("cg_update", &[&g.q, &g.r, &g.pd, &g.ap, &aux.scal, &aux.partial], dp, groups1(n));
+        rec.dispatch(
+            "cg_update",
+            &[&g.q, &g.r, &g.pd, &g.ap, &aux.scal, &aux.partial],
+            dp,
+            groups1(n),
+        );
         rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(4, nd), [1, 1, 1]);
         rec.copy(&g.z, &g.zold, n);
         rec.fill(&g.z, n, 0.0);
-        cycle(rec, &rf, 0, &CyCfg { pre: 2, post: 2, sweeps, damp: 1.0, w_levels: 0, gate: None });
+        cycle(
+            rec,
+            &rf,
+            0,
+            &CyCfg {
+                pre: 2,
+                post: 2,
+                sweeps,
+                damp: 1.0,
+                w_levels: 0,
+                gate: None,
+            },
+        );
         if g.singular {
             mean_sub(rec, g, aux, &g.z);
         }
-        rec.dispatch("dot2", &[&g.r, &g.z, &g.r, &g.zold, &aux.partial], dp, groups1(n));
+        rec.dispatch(
+            "dot2",
+            &[&g.r, &g.z, &g.r, &g.zold, &aux.partial],
+            dp,
+            groups1(n),
+        );
         rec.dispatch("scalar", &[&aux.partial, &aux.scal], sc(5, nd), [1, 1, 1]);
         rec.dispatch("cg_pupdate", &[&g.pd, &g.z, &aux.scal], dp, groups1(n));
     }
@@ -349,7 +583,12 @@ impl Projection {
     pub fn new(gpu: &Arc<Gpu>, dims: [u32; 3], kind: ProjectionKind) -> Self {
         Self::with_pipes(gpu, &Pipes::shared(gpu), dims, kind)
     }
-    pub fn with_pipes(gpu: &Arc<Gpu>, pipes: &Arc<Pipes>, dims: [u32; 3], kind: ProjectionKind) -> Self {
+    pub fn with_pipes(
+        gpu: &Arc<Gpu>,
+        pipes: &Arc<Pipes>,
+        dims: [u32; 3],
+        kind: ProjectionKind,
+    ) -> Self {
         let mut levels = Vec::new();
         let mut cur = dims;
         while cur.iter().copied().max().unwrap() > 8 {
@@ -380,9 +619,24 @@ impl Projection {
         full.extend([1u32, 1, 1]);
         let gate_full = gpu.storage("gate full", full.len() as u64 * 4);
         gpu.upload(&gate_full, &full);
-        let gate_args = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("gate args"), size: (full.len() as u64 * 4).max(16), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let gate_args = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gate args"),
+            size: (full.len() as u64 * 4).max(16),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         gpu.upload(&gate_args, &full);
-        let aux = Aux { partial: gpu.storage("partials", 2 * (n / 32 + 4096) * 4), scal: gpu.storage("scalars", 64), umax: gpu.storage("max speed", 4), gate_full, gate_args, slots };
+        let aux = Aux {
+            partial: gpu.storage("partials", 2 * (n / 32 + 4096) * 4),
+            scal: gpu.storage("scalars", 64),
+            umax: gpu.storage("max speed", 4),
+            gate_full,
+            gate_args,
+            slots,
+        };
         Projection {
             gpu: gpu.clone(),
             ctx: Ctx::new(gpu, pipes),
@@ -414,7 +668,10 @@ impl Projection {
     }
     #[cfg(feature = "standalone")]
     /// Install the GPU network `net` (built for this projection's dimensions) as the neural pass.
-    pub fn install_neural(&mut self, net: &nf_neural::net::Net) -> Result<(), crate::neural::NeuralError> {
+    pub fn install_neural(
+        &mut self,
+        net: &nf_neural::net::Net,
+    ) -> Result<(), crate::neural::NeuralError> {
         let p = crate::neural::GpuNet::new(&self.gpu, net, self.dims)?;
         self.neural = Some(Box::new(p));
         Ok(())
@@ -422,12 +679,16 @@ impl Projection {
     #[cfg(feature = "standalone")]
     /// Install the embedded budget network (`nf_neural/weights/pressure.nfw`).
     pub fn install_embedded_neural(&mut self) {
-        self.neural = Some(Box::new(crate::neural::GpuNet::embedded(&self.gpu, self.dims)));
+        self.neural = Some(Box::new(crate::neural::GpuNet::embedded(
+            &self.gpu, self.dims,
+        )));
     }
     #[cfg(feature = "standalone")]
     /// Install a network from a `.nfw` file.
     pub fn install_neural_file(&mut self, path: &std::path::Path) -> Result<(), String> {
-        self.neural = Some(Box::new(crate::neural::GpuNet::from_path(&self.gpu, path, self.dims)?));
+        self.neural = Some(Box::new(crate::neural::GpuNet::from_path(
+            &self.gpu, path, self.dims,
+        )?));
         Ok(())
     }
     /// One word: the bits of max |velocity| over every face after the last recorded gradient update (the gradient
@@ -448,15 +709,38 @@ impl Projection {
         self.ctx.reset();
     }
 
-    fn warm_in<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, w: WarmStart, qh: Option<&Buffer>) {
+    fn warm_in<P: ComputeRecorder>(
+        rec: &mut Rec<P>,
+        g: &MacBuffers,
+        w: WarmStart,
+        qh: Option<&Buffer>,
+    ) {
         let n = cells(g.dims);
         match w {
             WarmStart::Previous => {}
             WarmStart::Zero => rec.fill(&g.q, n, 0.0),
-            WarmStart::Scaled(f) => rec.dispatch("scale_buf", &[&g.q], Params { d: [n, 0, 0, 0], f: [f, 0.0, 0.0, 0.0], ..Default::default() }, groups1(n)),
+            WarmStart::Scaled(f) => rec.dispatch(
+                "scale_buf",
+                &[&g.q],
+                Params {
+                    d: [n, 0, 0, 0],
+                    f: [f, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                groups1(n),
+            ),
             WarmStart::Extrapolated(t) => {
                 if let Some(qh) = qh {
-                    rec.dispatch("extrap", &[&g.q, qh], Params { d: [n, 0, 0, 0], f: [t, 0.0, 0.0, 0.0], ..Default::default() }, groups1(n));
+                    rec.dispatch(
+                        "extrap",
+                        &[&g.q, qh],
+                        Params {
+                            d: [n, 0, 0, 0],
+                            f: [t, 0.0, 0.0, 0.0],
+                            ..Default::default()
+                        },
+                        groups1(n),
+                    );
                 }
             }
         }
@@ -473,7 +757,12 @@ impl Projection {
     }
 
     fn divergence_in<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, aux: &Aux) {
-        rec.dispatch("divergence", &[&g.label, &g.u, &g.v, &g.w, &g.q, &g.d, &aux.umax], p3(g.dims), groups3(g.dims));
+        rec.dispatch(
+            "divergence",
+            &[&g.label, &g.u, &g.v, &g.w, &g.q, &g.d, &aux.umax],
+            p3(g.dims),
+            groups3(g.dims),
+        );
         if g.singular {
             mean_sub(rec, g, aux, &g.d);
         }
@@ -488,7 +777,14 @@ impl Projection {
             groups3([g.dims[0] + 1, g.dims[1] + 1, g.dims[2] + 1]),
         );
     }
-    fn solve_in<P: ComputeRecorder>(rec: &mut Rec<P>, g: &MacBuffers, kind: ProjectionKind, levels: &[Level], aux: &Aux, cfg: Cfg) {
+    fn solve_in<P: ComputeRecorder>(
+        rec: &mut Rec<P>,
+        g: &MacBuffers,
+        kind: ProjectionKind,
+        levels: &[Level],
+        aux: &Aux,
+        cfg: Cfg,
+    ) {
         match kind {
             ProjectionKind::Jacobi { iters } => jacobi(rec, g, iters, cfg.omega),
             ProjectionKind::Rbgs { iters } => {
@@ -505,7 +801,14 @@ impl Projection {
                     CycleKind::V => 0,
                     CycleKind::W { levels } => levels as usize,
                 };
-                let c = CyCfg { pre, post, sweeps: cfg.coarse_sweeps, damp: cfg.damp, w_levels, gate: None };
+                let c = CyCfg {
+                    pre,
+                    post,
+                    sweeps: cfg.coarse_sweeps,
+                    damp: cfg.damp,
+                    w_levels,
+                    gate: None,
+                };
                 if let (Some(h), true) = (cfg.half_res, r.len() > 1) {
                     half_res_solve(rec, &r, h, &c);
                 } else if let (Some(tol), true) = (cfg.early_out, r.len() > 1) {
@@ -522,7 +825,19 @@ impl Projection {
                 let r = refs(levels, g, &g.q, &g.d);
                 coarsen(rec, &r);
                 for _ in 0..vc {
-                    cycle(rec, &r, 0, &CyCfg { pre, post, sweeps: cfg.coarse_sweeps, damp: cfg.damp, w_levels: 0, gate: None });
+                    cycle(
+                        rec,
+                        &r,
+                        0,
+                        &CyCfg {
+                            pre,
+                            post,
+                            sweeps: cfg.coarse_sweeps,
+                            damp: cfg.damp,
+                            w_levels: 0,
+                            gate: None,
+                        },
+                    );
                 }
             }
             ProjectionKind::Neural { polish_sweeps } => {
@@ -560,7 +875,11 @@ impl Projection {
     }
     /// Like `encode_solve`, but for `Neural` first runs the installed network pass (reads `g.d`, `g.q`), so a case
     /// with a given `D` (a dump) can be solved without a velocity field. Returns `NeuralUnavailable` without a pass.
-    pub fn encode_neural_solve(&mut self, enc: &mut wgpu::CommandEncoder, g: &MacBuffers) -> Result<(), ProjectionError> {
+    pub fn encode_neural_solve(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        g: &MacBuffers,
+    ) -> Result<(), ProjectionError> {
         let neural = matches!(self.kind, ProjectionKind::Neural { .. });
         if neural && self.neural.is_none() {
             return Err(ProjectionError::NeuralUnavailable);
@@ -584,14 +903,22 @@ impl Projection {
     /// Divergence, solve, gradient subtract, recorded into `enc` as the only projection of its submission (no
     /// readback). Several projections in one submission: [`Projection::begin_submit`] once, then
     /// [`Projection::record`] each.
-    pub fn encode<E: Encoder + ?Sized>(&mut self, enc: &mut E, g: &MacBuffers) -> Result<(), ProjectionError> {
+    pub fn encode<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        g: &MacBuffers,
+    ) -> Result<(), ProjectionError> {
         self.ctx.reset();
         self.record(enc, g)
     }
 
     /// Divergence, solve, gradient subtract, recorded into `enc` after whatever this projection recorded since
     /// [`Projection::begin_submit`] (each record keeps its own parameters until that submission is done).
-    pub fn record<E: Encoder + ?Sized>(&mut self, enc: &mut E, g: &MacBuffers) -> Result<(), ProjectionError> {
+    pub fn record<E: Encoder + ?Sized>(
+        &mut self,
+        enc: &mut E,
+        g: &MacBuffers,
+    ) -> Result<(), ProjectionError> {
         let neural = matches!(self.kind, ProjectionKind::Neural { .. });
         if neural && self.neural.is_none() {
             return Err(ProjectionError::NeuralUnavailable);
@@ -630,8 +957,16 @@ impl Projection {
         let n = g.n_cells();
         let fc = g.face_counts();
         let lab: Vec<u32> = gp.read(&g.label, n);
-        let (bx, by, bz): (Vec<f32>, Vec<f32>, Vec<f32>) = (gp.read(&g.bx, fc[0]), gp.read(&g.by, fc[1]), gp.read(&g.bz, fc[2]));
-        let (u, v, w): (Vec<f32>, Vec<f32>, Vec<f32>) = (gp.read(&g.u, fc[0]), gp.read(&g.v, fc[1]), gp.read(&g.w, fc[2]));
+        let (bx, by, bz): (Vec<f32>, Vec<f32>, Vec<f32>) = (
+            gp.read(&g.bx, fc[0]),
+            gp.read(&g.by, fc[1]),
+            gp.read(&g.bz, fc[2]),
+        );
+        let (u, v, w): (Vec<f32>, Vec<f32>, Vec<f32>) = (
+            gp.read(&g.u, fc[0]),
+            gp.read(&g.v, fc[1]),
+            gp.read(&g.w, fc[2]),
+        );
         let q: Vec<f32> = gp.read(&g.q, n);
         let d: Vec<f32> = gp.read(&g.d, n);
         cpu_stats(g.dims, &lab, [&bx, &by, &bz], [&u, &v, &w], &q, &d)
@@ -643,7 +978,14 @@ impl Projection {
 
 /// CPU evaluation of `A q - D` and of the divergence of a velocity field (reference implementation used by
 /// `residual` and by the tests; independent of every kernel).
-pub fn cpu_stats(dims: [u32; 3], lab: &[u32], b: [&[f32]; 3], uvw: [&[f32]; 3], q: &[f32], d: &[f32]) -> ProjectionStats {
+pub fn cpu_stats(
+    dims: [u32; 3],
+    lab: &[u32],
+    b: [&[f32]; 3],
+    uvw: [&[f32]; 3],
+    q: &[f32],
+    d: &[f32],
+) -> ProjectionStats {
     let (nx, ny, nz) = (dims[0] as usize, dims[1] as usize, dims[2] as usize);
     let mut s = ProjectionStats::default();
     for z in 0..nz {
@@ -662,17 +1004,24 @@ pub fn cpu_stats(dims: [u32; 3], lab: &[u32], b: [&[f32]; 3], uvw: [&[f32]; 3], 
                     (b[1][fy], if y > 0 { Some(i - nx) } else { None }),
                     (b[1][fy + nx], if y + 1 < ny { Some(i + nx) } else { None }),
                     (b[2][fz], if z > 0 { Some(i - nx * ny) } else { None }),
-                    (b[2][fz + nx * ny], if z + 1 < nz { Some(i + nx * ny) } else { None }),
+                    (
+                        b[2][fz + nx * ny],
+                        if z + 1 < nz { Some(i + nx * ny) } else { None },
+                    ),
                 ];
                 let mut aq = 0.0f64;
                 for (beta, nb) in faces {
                     if beta > 0.0 {
-                        let qn = nb.map(|j| if lab[j] == FLUID { q[j] } else { 0.0 }).unwrap_or(0.0);
+                        let qn = nb
+                            .map(|j| if lab[j] == FLUID { q[j] } else { 0.0 })
+                            .unwrap_or(0.0);
                         aq += beta as f64 * (q[i] as f64 - qn as f64);
                     }
                 }
                 let res = aq - d[i] as f64;
-                let div = (uvw[0][fx + 1] - uvw[0][fx]) as f64 + (uvw[1][fy + nx] - uvw[1][fy]) as f64 + (uvw[2][fz + nx * ny] - uvw[2][fz]) as f64;
+                let div = (uvw[0][fx + 1] - uvw[0][fx]) as f64
+                    + (uvw[1][fy + nx] - uvw[1][fy]) as f64
+                    + (uvw[2][fz + nx * ny] - uvw[2][fz]) as f64;
                 s.max_d = s.max_d.max(d[i].abs());
                 s.max_residual = s.max_residual.max(res.abs() as f32);
                 s.max_div_after = s.max_div_after.max(div.abs() as f32);
@@ -690,7 +1039,13 @@ pub fn cpu_stats(dims: [u32; 3], lab: &[u32], b: [&[f32]; 3], uvw: [&[f32]; 3], 
 /// Write one projection case in the `NFPC` format of DESIGN.md (`q_prev` / `q_ref` default to zeros / NaN).
 // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
 #[allow(clippy::disallowed_methods)]
-pub fn dump_case(gpu: &Gpu, g: &MacBuffers, path: &std::path::Path, q_prev: Option<&[f32]>, q_ref: Option<&[f32]>) -> std::io::Result<()> {
+pub fn dump_case(
+    gpu: &Gpu,
+    g: &MacBuffers,
+    path: &std::path::Path,
+    q_prev: Option<&[f32]>,
+    q_ref: Option<&[f32]>,
+) -> std::io::Result<()> {
     let n = g.n_cells();
     let fc = g.face_counts();
     let mut out: Vec<u8> = Vec::new();
@@ -728,6 +1083,16 @@ struct Cfg {
 impl Projection {
     fn cfg(&self) -> Cfg {
         let t = &self.tuning;
-        Cfg { neural_mg: self.neural_mg, damp: self.coarse_damp, omega: self.jacobi_omega, coarse_sweeps: self.coarse_sweeps, exact_iters: self.exact_iters, exact_tol: self.exact_tol, early_out: t.early_out, cycle: t.cycle, half_res: t.half_res }
+        Cfg {
+            neural_mg: self.neural_mg,
+            damp: self.coarse_damp,
+            omega: self.jacobi_omega,
+            coarse_sweeps: self.coarse_sweeps,
+            exact_iters: self.exact_iters,
+            exact_tol: self.exact_tol,
+            early_out: t.early_out,
+            cycle: t.cycle,
+            half_res: t.half_res,
+        }
     }
 }

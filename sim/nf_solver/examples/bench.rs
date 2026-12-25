@@ -9,15 +9,53 @@ fn median(v: &mut Vec<f64>) -> f64 {
 
 fn main() {
     let gpu = nf_core::Gpu::new().expect("no adapter");
-    println!("adapter {} (other processes may share the GPU: provisional numbers)", gpu.adapter_name);
+    println!(
+        "adapter {} (other processes may share the GPU: provisional numbers)",
+        gpu.adapter_name
+    );
     let kinds = [
         ("Jacobi 20", ProjectionKind::Jacobi { iters: 20 }),
         ("RBGS 20", ProjectionKind::Rbgs { iters: 20 }),
-        ("MG 1xV(2,2)", ProjectionKind::Multigrid { vcycles: 1, pre: 2, post: 2 }),
-        ("MG 2xV(2,2)", ProjectionKind::Multigrid { vcycles: 2, pre: 2, post: 2 }),
-        ("MG 2xV(1,1)", ProjectionKind::Multigrid { vcycles: 2, pre: 1, post: 1 }),
-        ("MG 3xV(1,1)", ProjectionKind::Multigrid { vcycles: 3, pre: 1, post: 1 }),
-        ("MG 4xV(2,2)", ProjectionKind::Multigrid { vcycles: 4, pre: 2, post: 2 }),
+        (
+            "MG 1xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 1,
+                pre: 2,
+                post: 2,
+            },
+        ),
+        (
+            "MG 2xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 2,
+                post: 2,
+            },
+        ),
+        (
+            "MG 2xV(1,1)",
+            ProjectionKind::Multigrid {
+                vcycles: 2,
+                pre: 1,
+                post: 1,
+            },
+        ),
+        (
+            "MG 3xV(1,1)",
+            ProjectionKind::Multigrid {
+                vcycles: 3,
+                pre: 1,
+                post: 1,
+            },
+        ),
+        (
+            "MG 4xV(2,2)",
+            ProjectionKind::Multigrid {
+                vcycles: 4,
+                pre: 2,
+                post: 2,
+            },
+        ),
         ("Exact (PCG)", ProjectionKind::Exact),
     ];
     for n in [64u32, 128] {
@@ -52,6 +90,9 @@ fn main() {
         for _ in 0..5 {
             rep.push(s.time_stages(0.02, 20).forces_ms);
         }
-        println!("forces stage with vorticity confinement + 8 viscosity iterations: {:.3} ms", median(&mut rep));
+        println!(
+            "forces stage with vorticity confinement + 8 viscosity iterations: {:.3} ms",
+            median(&mut rep)
+        );
     }
 }
