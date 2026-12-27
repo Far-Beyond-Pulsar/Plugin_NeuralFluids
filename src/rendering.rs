@@ -2,7 +2,7 @@
 //! dedicated server is built without it.
 
 use engine_backend::scene::SceneRowsRegistration;
-use engine_backend::subsystems::render::RenderFeatureRegistration;
+use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 
 /// The pass's settings from the project's `neural_fluids` settings.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
@@ -21,6 +21,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "neural_fluids.rows",
         register_columns: neural_fluids_component::register_columns,
         derivation: Some(neural_fluids_component::derivation),
+    });
+
+    // Simulated and liquid volumes run on the frame clock.
+    p.add(AnimatedContentRegistration {
+        origin: p.origin(),
+        name: "neural_fluids.simulated",
+        watch: neural_fluids_component::watch_simulation,
+        animated: neural_fluids_component::simulation_live,
     });
 
     p.add(RenderFeatureRegistration {

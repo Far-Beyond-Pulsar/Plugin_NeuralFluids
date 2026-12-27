@@ -332,6 +332,15 @@ impl ShapeCache {
         }
     }
 
+    /// Whether a shape's job has not been taken yet, which a later
+    /// [`Self::update`] does.
+    pub fn loading(&self) -> bool {
+        self.held.values().any(|held| {
+            let entry = held.entry.lock().unwrap_or_else(|e| e.into_inner());
+            matches!(*entry, Entry::Loading(_))
+        })
+    }
+
     /// The atlas and the key in each of its slots, once a shape is ready.
     pub fn atlas(&self) -> Option<(&wgpu::TextureView, &[u32])> {
         self.atlas.as_ref().map(|a| (&a.view, a.keys.as_slice()))
@@ -389,6 +398,23 @@ fn check(source: ShapeSource, held: &Held) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shape_is_loading_until_an_update_takes_it() {
+        let mut cache = ShapeCache::default();
+        assert!(!cache.loading());
+        let source = ShapeSource::File {
+            path: "shapes/cloud.vol".into(),
+            index: 0,
+            files: ShapeFiles {
+                read: |_| Err("no file".into()),
+                modified: |_| None,
+            },
+        };
+        // However soon its job ends, only `update` takes what it made.
+        cache.held.insert(source.key(), start(source));
+        assert!(cache.loading());
+    }
 
     #[test]
     fn a_vol_file_is_read_through_its_host() {

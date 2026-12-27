@@ -81,3 +81,13 @@ disposition = "keep: marches the placed volumes with the lights and composites t
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/neural_fluids/tests/scene_rows.rs"
 status = "unverified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/neural_fluids/component/src/rows.rs"
+count = 1
+owner = "neural_fluids_component::rows"
+disposition = "keep: opens the cursors for the plugin root's AnimatedContent watches (src/rendering.rs), so a still view draws only while something of the kind moves"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "plugins/vendor/neural_fluids/component/src/rows.rs (only_an_enabled_simulated_or_liquid_volume_keeps_the_viewport_drawing)"
+status = "verified"

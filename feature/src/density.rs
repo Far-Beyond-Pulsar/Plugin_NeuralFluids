@@ -186,6 +186,11 @@ impl<T: bytemuck::Pod> RowReadback<T> {
         }
     }
 
+    /// Whether a read is under way, which later `update`s finish.
+    fn pending(&self) -> bool {
+        !matches!(self.state, ReadState::Idle)
+    }
+
     fn update(&mut self, device: &wgpu::Device, rows: Option<&BufferHandle>) {
         match self.state {
             // The frame that recorded the copy was submitted before this one
@@ -479,6 +484,14 @@ impl NeuralFluidsDensityPass {
 impl RenderPass for NeuralFluidsDensityPass {
     fn name(&self) -> &'static str {
         "NeuralFluidsDensity"
+    }
+
+    /// A volume's density takes frames to arrive: its row is read back, then
+    /// its shape is made on a worker (or its solver's kernels compile), and
+    /// only a later frame takes either. A host that renders on demand would
+    /// otherwise stop first, and a still view would never show the volume.
+    fn needs_frame(&self) -> bool {
+        self.volumes.pending() || self.shapes.loading() || self.sims.compiling()
     }
 
     fn ports(&self) -> &[PortDecl] {

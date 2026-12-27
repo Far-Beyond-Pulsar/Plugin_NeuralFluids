@@ -141,6 +141,27 @@ const _: () = assert!(
         == helio_pass_neural_fluids::scene_rows::VOLUME_SOURCE_ROW_BYTES
 );
 
+/// A simulated or liquid volume moves on the frame clock: with a still camera
+/// and no edit, only an animated-content registration keeps a realtime
+/// viewport drawing it. Shaped volumes (presets, meshes, files) hold still.
+pub fn simulation_live(world: &pulsar_scenedb::World) -> bool {
+    world
+        .query::<&FluidVolumeComponent>()
+        .any(|(instance, volume)| {
+            volume.enabled
+                && matches!(
+                    volume.density_source,
+                    DensitySource::Simulated | DensitySource::Liquid
+                )
+                && pulsar_scene_model::attachments::is_enabled(world, instance)
+        })
+}
+
+/// The changes that can change [`simulation_live`]'s answer.
+pub fn watch_simulation(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
+    world.open_change_cursor::<FluidVolumeComponent>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +222,34 @@ mod tests {
         assert_eq!(row.shape_key, helio_pass_neural_fluids::LIQUID_SHAPE_KEY);
         fog.enabled = false;
         assert_eq!(NeuralFluidsSourceRow::of(&fog).enabled, 0);
+    }
+
+    #[test]
+    fn only_an_enabled_simulated_or_liquid_volume_keeps_the_viewport_drawing() {
+        let mut world = pulsar_scenedb::World::new();
+        assert!(!simulation_live(&world));
+        let (owner, entity) = (world.spawn(), world.spawn());
+        world.insert(
+            entity,
+            pulsar_scene_model::attachments::ComponentOwner::new(owner, true),
+        );
+        for (source, enabled, live) in [
+            (DensitySource::Preset, true, false),
+            (DensitySource::VolumeFile, true, false),
+            (DensitySource::Simulated, true, true),
+            (DensitySource::Liquid, true, true),
+            (DensitySource::Simulated, false, false),
+        ] {
+            let mut volume = FluidVolumeComponent::default();
+            volume.density_source = source;
+            volume.enabled = enabled;
+            world.insert(entity, volume);
+            assert_eq!(simulation_live(&world), live, "enabled {enabled}");
+        }
+        let mut volume = FluidVolumeComponent::default();
+        volume.density_source = DensitySource::Liquid;
+        world.insert(entity, volume);
+        pulsar_scene_model::attachments::set_enabled(&mut world, entity, false);
+        assert!(!simulation_live(&world), "a disabled instance holds still");
     }
 }
