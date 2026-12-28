@@ -22,10 +22,8 @@ use helio_light_api::{SCENE_LIGHTS, SHADOW_ATLAS, SHADOW_MATRICES, STATIC_SHADOW
 use helio_mesh_api::{OccluderAlpha, OccluderScene, RayOccluderPorts, RayOccluders};
 
 use crate::density::{DENSITY_BANDS, DENSITY_FRAME, DENSITY_SHAPES};
-use crate::weights::MlpWeights;
 use crate::{NeuralFluidsSettings, NEURAL_FLUIDS_VOLUMES, NEURAL_FLUIDS_VOLUME_ROWS};
 
-const WEIGHTS_FILE: &[u8] = include_bytes!("../assets/weights.bin");
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// `Resolved` in the march shader: four words, 64 counts, 256 light indices.
 const RESOLVED_BYTES: u64 = (4 + 64 + 256) * 4;
@@ -142,7 +140,6 @@ pub struct NeuralFluidsPass {
     linear_sampler: wgpu::Sampler,
 
     globals: wgpu::Buffer,
-    weights: wgpu::Buffer,
     resolved: wgpu::Buffer,
     temporal_params: wgpu::Buffer,
     fallback_lights: wgpu::Buffer,
@@ -258,7 +255,7 @@ impl NeuralFluidsPass {
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
             helio_light_api::SHADOW_VISIBILITY_SNIPPET,
-            crate::MLP_SNIPPET,
+            crate::SCATTERING_SNIPPET,
             crate::VOLUME_ROW_SNIPPET,
             crate::DENSITY_SNIPPET,
             sun_transmittance::SNIPPET,
@@ -277,7 +274,7 @@ impl NeuralFluidsPass {
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_frame_api::rays::stream::SNIPPET,
             helio_light_api::LIGHT_RAY_SNIPPET,
-            crate::MLP_SNIPPET,
+            crate::SCATTERING_SNIPPET,
             crate::VOLUME_ROW_SNIPPET,
             crate::DENSITY_SNIPPET,
             sun_transmittance::SNIPPET,
@@ -382,7 +379,6 @@ impl NeuralFluidsPass {
         let mut march_entries = vec![
             entry(0, compute, ro),
             entry(1, compute, uniform),
-            entry(2, compute, uniform),
             entry(3, compute, ro),
             entry(8, compute, texture_ty(depth, d2)),
             entry(9, compute, ro),
@@ -484,19 +480,6 @@ impl NeuralFluidsPass {
 
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
-        let parsed = MlpWeights::from_bytes(WEIGHTS_FILE).expect("the shipped weights.bin");
-        let weights = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Neural Fluids Weights"),
-            size: std::mem::size_of::<MlpWeights>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM,
-            mapped_at_creation: true,
-        });
-        weights
-            .slice(..)
-            .get_mapped_range_mut()
-            .expect("mapped at creation")
-            .copy_from_slice(bytemuck::bytes_of(&parsed));
-        weights.unmap();
         // Stands in for an atlas no shadow pass publishes: the march treats a
         // 1x1 atlas as lit everywhere and never samples it.
         let fallback_shadow = device
@@ -541,7 +524,6 @@ impl NeuralFluidsPass {
                 std::mem::size_of::<Globals>() as u64,
                 uniform_usage,
             ),
-            weights,
             resolved: buffer(
                 device,
                 "Neural Fluids Resolved",
@@ -757,7 +739,6 @@ impl RenderPass for NeuralFluidsPass {
         let mut march_entries = vec![
             bind(0, ctx.camera.as_entire_binding()),
             bind(1, self.globals.as_entire_binding()),
-            bind(2, self.weights.as_entire_binding()),
             bind(3, lights.as_entire_binding()),
             bind(8, view(&depth)),
             bind(9, rows.as_entire_binding()),

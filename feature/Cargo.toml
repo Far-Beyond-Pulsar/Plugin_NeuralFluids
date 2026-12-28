@@ -33,6 +33,8 @@ glam = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# Reads the scattering network back, to hold it to a path tracer.
+helio-network-fit = { workspace = true }
 helio-pass-media-composite = { workspace = true }
 naga = { version = "31", features = ["wgsl-in"] }
 png = { workspace = true }

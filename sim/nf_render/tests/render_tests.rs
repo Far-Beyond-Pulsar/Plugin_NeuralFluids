@@ -54,44 +54,6 @@ fn dark_sun(scene: &mut Scene) {
 }
 
 #[test]
-fn mlp_gpu_matches_cpu() {
-    let Some(g) = gpu() else { return };
-    let w = MlpWeights::shipped();
-    let mut rng = Rng(7);
-    let n = 4096;
-    let mut feats = Vec::new();
-    for _ in 0..n {
-        // the feature ranges the march produces: transmittances, logs, albedo, g, cos
-        let mut f = [0.0f32; 12];
-        for k in 0..6 {
-            f[k] = rng.f32();
-        }
-        f[6] = rng.range(0.0, 4.0);
-        f[7] = rng.f32();
-        f[8] = rng.range(0.0, 4.0);
-        f[9] = rng.range(-0.85, 0.85);
-        f[10] = rng.range(-1.0, 1.0);
-        f[11] = rng.f32();
-        feats.extend_from_slice(&f);
-    }
-    let gpu_out = mlp_eval_gpu(&g, &w, &feats);
-    let mut max_diff = 0.0f32;
-    let mut max_val = 0.0f32;
-    for i in 0..n {
-        let mut f = [0.0f32; 12];
-        f.copy_from_slice(&feats[i * 12..i * 12 + 12]);
-        let c = w.eval_cpu(&f);
-        for k in 0..2 {
-            max_diff = max_diff.max((c[k] - gpu_out[i][k]).abs());
-            max_val = max_val.max(c[k]);
-        }
-    }
-    println!("mlp parity: max abs diff {max_diff:e} over {n} samples, max output {max_val}");
-    assert!(max_diff < 1e-4, "max diff {max_diff}");
-    assert!(max_val > 0.0);
-}
-
-#[test]
 fn sphere_transmittance_matches_beer_lambert() {
     let Some(g) = gpu() else { return };
     let dims = [128u32, 128, 128];

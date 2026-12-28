@@ -3,14 +3,12 @@
 //! iso-surface (Fresnel, one refraction bounce, absorption), analytic colliders, a ground
 //! plane and a sky, all in compute shaders writing an RGBA f32 buffer. See `NOTES.md`.
 
-mod mlp;
 mod output;
 pub mod procedural;
 mod renderer;
 
-pub use mlp::{MlpWeights, MLP_INPUTS, SHIPPED_WEIGHTS};
 pub use output::{aces, display_byte, downscale, save_png, srgb_encode, to_image, tonemap_rgba8, GifWriter};
-pub use renderer::{mlp_eval_gpu, Renderer};
+pub use renderer::Renderer;
 
 
 /// Pinhole camera. `fov_y` is the full vertical field of view in radians.

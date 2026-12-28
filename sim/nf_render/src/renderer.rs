@@ -1,15 +1,14 @@
-use crate::mlp::MlpWeights;
 use crate::*;
 use nf_core::Gpu;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::*;
 
-const MLP_WGSL: &str = include_str!("../shaders/mlp.wgsl");
+/// The network the engine draws with: a plain function, its weights in it.
+const NETWORK_WGSL: &str = include_str!("../../../feature/shaders/neural_fluids_scattering.wgsl");
 const RENDER_WGSL: &str = include_str!("../shaders/render.wgsl");
 const PREP_WGSL: &str = include_str!("../shaders/prep.wgsl");
 const LIQUID_WGSL: &str = include_str!("../shaders/liquid.wgsl");
-const MLP_TEST_WGSL: &str = include_str!("../shaders/mlp_test.wgsl");
 const STRIDE: u32 = 65535 * 64;
 const FRAME_STRIDE: u64 = 256;
 const LEVELS: usize = 6;
@@ -148,7 +147,6 @@ pub struct Renderer {
     /// Optional `vec4<f32>` per particle (same slots as the position buffer, xyz = velocity): feeds the speed
     /// channel that foam and spray shading read.
     pub liquid_velocity: Option<Buffer>,
-    mlp_ub: Buffer,
     params_ub: Buffer,
     frame_ub: Buffer,
     frame_cap: u64,
@@ -171,13 +169,9 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &Arc<Gpu>) -> Self {
-        Self::with_weights(gpu, &MlpWeights::shipped())
-    }
-
-    pub fn with_weights(gpu: &Arc<Gpu>, weights: &MlpWeights) -> Self {
         let d = &gpu.device;
-        let main_src = format!("{MLP_WGSL}\n{RENDER_WGSL}");
-        let main_bgl = make_bgl(d, &[K::Uniform, K::Uniform, K::UniformDyn, K::Ro, K::Ro, K::Ro, K::Ro, K::Ro, K::Ro, K::Rw]);
+        let main_src = format!("{NETWORK_WGSL}\n{RENDER_WGSL}");
+        let main_bgl = make_bgl(d, &[K::Uniform, K::UniformDyn, K::Ro, K::Ro, K::Ro, K::Ro, K::Ro, K::Ro, K::Rw]);
         let main = pipeline(d, &main_src, "cs_main", &main_bgl);
         let resolve = pipeline(d, &main_src, "cs_resolve", &main_bgl);
         let prep_bgl = make_bgl(d, &[K::Uniform, K::Ro, K::Ro, K::Rw, K::Rw, K::Rw]);
@@ -191,8 +185,6 @@ impl Renderer {
         let liq_bricks = pipeline(d, LIQUID_WGSL, "cs_bricks", &liq_bgl);
         let liq_smooth = pipeline(d, LIQUID_WGSL, "cs_smooth", &liq_bgl);
         let liq_smooth_back = pipeline(d, LIQUID_WGSL, "cs_smooth_back", &liq_bgl);
-        let mlp_ub = ub(d, std::mem::size_of::<MlpWeights>() as u64);
-        gpu.queue.write_buffer(&mlp_ub, 0, bytemuck::bytes_of(weights));
         Renderer {
             gpu: gpu.clone(),
             main_bgl,
@@ -211,7 +203,6 @@ impl Renderer {
             liq_smooth_back,
             look: Default::default(),
             liquid_velocity: None,
-            mlp_ub,
             params_ub: ub(d, 4096),
             frame_ub: ub(d, FRAME_STRIDE * 8),
             frame_cap: 8,
@@ -393,15 +384,14 @@ impl Renderer {
             layout: &self.main_bgl,
             entries: &[
                 BindGroupEntry { binding: 0, resource: bind(&self.params_ub) },
-                BindGroupEntry { binding: 1, resource: bind(&self.mlp_ub) },
-                BindGroupEntry { binding: 2, resource: BindingResource::Buffer(BufferBinding { buffer: &self.frame_ub, offset: 0, size: BufferSize::new(32) }) },
-                BindGroupEntry { binding: 3, resource: bind(ext) },
-                BindGroupEntry { binding: 4, resource: bind(col) },
-                BindGroupEntry { binding: 5, resource: bind(peak) },
-                BindGroupEntry { binding: 6, resource: bind(lf) },
-                BindGroupEntry { binding: 7, resource: bind(ls) },
-                BindGroupEntry { binding: 8, resource: bind(lb) },
-                BindGroupEntry { binding: 9, resource: bind(out) },
+                BindGroupEntry { binding: 1, resource: BindingResource::Buffer(BufferBinding { buffer: &self.frame_ub, offset: 0, size: BufferSize::new(32) }) },
+                BindGroupEntry { binding: 2, resource: bind(ext) },
+                BindGroupEntry { binding: 3, resource: bind(col) },
+                BindGroupEntry { binding: 4, resource: bind(peak) },
+                BindGroupEntry { binding: 5, resource: bind(lf) },
+                BindGroupEntry { binding: 6, resource: bind(ls) },
+                BindGroupEntry { binding: 7, resource: bind(lb) },
+                BindGroupEntry { binding: 8, resource: bind(out) },
             ],
         });
         let (gx, gy) = (w.div_ceil(8), h.div_ceil(8));
@@ -627,35 +617,6 @@ pub(crate) fn lattice_rest_density(spacing: f32, radius: f32) -> f32 {
     sum as f32
 }
 
-/// Evaluate the network in the shader on `feats` (12 floats per sample), for the parity test.
-pub fn mlp_eval_gpu(gpu: &Arc<Gpu>, weights: &MlpWeights, feats: &[f32]) -> Vec<[f32; 2]> {
-    let n = feats.len() / 12;
-    let d = &gpu.device;
-    let bgl = make_bgl(d, &[K::Uniform, K::Ro, K::Rw]);
-    let pl = pipeline(d, &format!("{MLP_WGSL}\n{MLP_TEST_WGSL}"), "cs_mlp", &bgl);
-    let w = ub(d, std::mem::size_of::<MlpWeights>() as u64);
-    gpu.queue.write_buffer(&w, 0, bytemuck::bytes_of(weights));
-    let f = gpu.storage("feats", (feats.len() * 4) as u64);
-    gpu.upload(&f, feats);
-    let o = gpu.storage("out", (n * 8) as u64);
-    let bg = d.create_bind_group(&BindGroupDescriptor {
-        label: None,
-        layout: &bgl,
-        entries: &[BindGroupEntry { binding: 0, resource: bind(&w) }, BindGroupEntry { binding: 1, resource: bind(&f) }, BindGroupEntry { binding: 2, resource: bind(&o) }],
-    });
-    let mut enc = d.create_command_encoder(&Default::default());
-    {
-        let (gx, gy) = groups(n as u32);
-        let mut pass = enc.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pl);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(gx, gy, 1);
-    }
-    gpu.queue.submit([enc.finish()]);
-    let v: Vec<f32> = gpu.read(&o, n * 2);
-    v.chunks(2).map(|c| [c[0], c[1]]).collect()
-}
-
 #[cfg(test)]
 mod shader_tests {
     use super::*;
@@ -667,12 +628,11 @@ mod shader_tests {
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 
-    /// Every module the renderer and the network parity check compile.
+    /// Every module the renderer compiles.
     #[test]
     fn every_module_validates() {
-        validate("render", &format!("{MLP_WGSL}\n{RENDER_WGSL}"));
+        validate("render", &format!("{NETWORK_WGSL}\n{RENDER_WGSL}"));
         validate("prep", PREP_WGSL);
         validate("liquid", LIQUID_WGSL);
-        validate("mlp test", &format!("{MLP_WGSL}\n{MLP_TEST_WGSL}"));
     }
 }
