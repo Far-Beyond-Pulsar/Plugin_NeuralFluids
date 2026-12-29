@@ -12,7 +12,6 @@
 //!   whose rays cross media (the reference path tracer).
 //! - [`shapes`]: the density shapes (procedural presets and `.vol` files),
 //!   made on a worker and kept in one 3D atlas of the shapes in use.
-//! - [`weights`]: the network, with the CPU evaluation the shader mirrors.
 
 mod density;
 pub mod feature;
@@ -25,7 +24,6 @@ pub mod settings;
 pub mod shapes;
 pub mod sim;
 pub mod volume;
-pub mod weights;
 
 pub use density::{
     FluidsProbe, NeuralFluidsDensityPass, NeuralFluidsDensityPorts, DENSITY_BANDS, DENSITY_FRAME,
@@ -154,13 +152,12 @@ pub const NEURAL_FLUIDS_OBSTACLE_ROWS: helio_core::BufferContract<
 > = helio_core::BufferContract::new(NEURAL_FLUIDS_OBSTACLES);
 
 pub(crate) const MARCH_SHADER: &str = include_str!("../shaders/neural_fluids_march.wgsl");
-#[cfg(test)]
-pub(crate) const MLP_SHADER: &str = include_str!("../shaders/neural_fluids_mlp.wgsl");
 
-/// The network's shader, included by the march.
-pub const MLP_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
-    "//!use neural_fluids_mlp",
-    "../shaders/neural_fluids_mlp.wgsl"
+/// The multiple-scattering network (`helio-network-fit`), included by the
+/// march.
+pub const SCATTERING_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use neural_fluids_scattering",
+    "../shaders/neural_fluids_scattering.wgsl"
 );
 
 /// The volume row's layout, included by both the march and the simulation.

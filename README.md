@@ -61,7 +61,7 @@ trained the learned components, measured them against that core on real solver s
 |---|---|
 | **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](sim/nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
 | **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](sim/nf_upres/RESULTS.md) | Helps a little: the round-2 2x net is 12.5 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Not loaded by default: the solver's `Upsampler` hook defaults to trilinear and the engine does not build the upscaler. |
-| **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is; GPU/CPU parity tested, on/off switch measured (15-35 percent of render time). Against a path tracer of the same volumes, smoke in the sun is typically 10 percent off, at worst 28 (`feature/tests/multiple_scattering.rs`). |
+| **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is, as a generated shader function (Helio's `helio-network-fit`, whose tests hold what the GPU gives to the CPU's); on/off switch measured (15-35 percent of render time). Against a path tracer of the same volumes, smoke in the sun is typically 10 percent off, at worst 28 (`feature/tests/multiple_scattering.rs`). |
 
 The default configuration is therefore the fast, accurate classical path. In the engine, the learned projection is not
 built in at all (see [Future work](#future-work)).
@@ -434,14 +434,16 @@ selection, `-p profiling_impl -p scenedb_impl --features scenedb_impl/gpu,scened
 | `src/` | The root plugin crate: every registration |
 | `component/` | The component and its derived source row |
 | `editor/` | The level editor entry |
-| `feature/` | `helio-pass-neural-fluids`: rows, shapes, pass, simulations (`src/sim.rs`), shaders, weights |
+| `feature/` | `helio-pass-neural-fluids`: rows, shapes, pass, simulations (`src/sim.rs`), shaders, the scattering network |
 | `sim/` | The fluid solver: `nf_core`, `nf_solver`, `nf_liquid` (built into the engine without `standalone`), and its standalone workspace; the gallery above is generated there |
 
 Read [`AGENTS.md`](AGENTS.md) before changing anything that renders.
 
-**Retraining the network:** in `neural-volumetric-renderer`, run `cargo run -p train --release` and copy
-`assets/weights.bin` to `feature/assets/weights.bin`. The 12 inputs and the layer sizes must not change without changing
-the shader and `weights.rs` with them.
+**The scattering network** is `feature/shaders/neural_fluids_scattering.wgsl`, a function with its 514 numbers in it, in
+the form every small network of the engine has (Helio's `helio-network-fit`). It is trained in
+`neural-volumetric-renderer` (`cargo run -p train --release`); put the layers it writes into a
+`helio_network_fit::Network` and save what its `wgsl` gives over that file. What the network is asked is the march's
+`encode_inputs`: a change there needs another training.
 
 ## Future work
 

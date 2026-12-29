@@ -141,12 +141,11 @@ particle leaves the colliders, determinism of counts.
 Headless compute rendering to an RGBA f32 buffer (read back, tonemapped to PNG, many frames to GIF).
 Scene = camera, one sun + sky gradient, ground plane, analytic colliders, then either a volume
 (density grids per species -> ray march, single light with shadow march, scattering through the
-shipped network in `../feature/assets/weights.bin`, `../feature/shaders/neural_fluids_mlp.wgsl`, the
-feature definition in `../feature/shaders/neural_fluids_march.wgsl`) or liquid (particles splatted to
+plugin's own network, `../feature/shaders/neural_fluids_scattering.wgsl`, the feature definition in
+`../feature/shaders/neural_fluids_march.wgsl`) or liquid (particles splatted to
 a smooth scalar field, iso-surface march, normals from the gradient, Fresnel, one refraction/
 reflection bounce, Beer-Lambert absorption, droplets). Test: image statistics, analytic cases (a
-sphere of constant density: transmittance matches `exp(-sigma*chord)` within 1%), CPU/GPU parity of
-the MLP, no NaNs.
+sphere of constant density: transmittance matches `exp(-sigma*chord)` within 1%), no NaNs.
 
 ## Working rules for agents
 

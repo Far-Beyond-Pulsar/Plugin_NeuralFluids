@@ -2,9 +2,10 @@
 //! the same volumes on the CPU. What the network is asked is the march's
 //! `encode_inputs`, repeated here.
 use glam::Vec3;
+use helio_network_fit::Network;
 use helio_pass_neural_fluids::presets::{generate_volume, VolumeKind};
 use helio_pass_neural_fluids::shapes::Shape;
-use helio_pass_neural_fluids::weights::{MlpWeights, MLP_INPUTS};
+use helio_pass_neural_fluids::SCATTERING_SNIPPET;
 
 /// Voxels along a shape's side.
 const SIDE: usize = 128;
@@ -119,7 +120,7 @@ impl Smoke<'_> {
     }
 
     /// The same as the network has it.
-    fn guessed(&self, p: Vec3, view: Vec3, sun: Vec3, weights: &MlpWeights) -> f32 {
+    fn guessed(&self, p: Vec3, view: Vec3, sun: Vec3, network: &Network) -> f32 {
         let through = |p: Vec3, level, length: f32| {
             (-self.density(p, level) * self.extinction * length).exp()
         };
@@ -130,7 +131,7 @@ impl Smoke<'_> {
             let [a, b] = [1.0, -1.0].map(|s| self.density(inside(p + way * (s * length)), level));
             (-0.5 * (a + b) * self.extinction * length).exp()
         };
-        let mut inputs = [0.0; MLP_INPUTS];
+        let mut inputs = [0.0; 12];
         for (level, length) in [0.05, 0.2, 0.8, 2.4].into_iter().enumerate() {
             let length = f32::min(length, way_out(p, sun));
             inputs[level] = through(p + sun * length, level, length);
@@ -144,8 +145,8 @@ impl Smoke<'_> {
         inputs[9] = self.g;
         inputs[10] = view.dot(sun);
         inputs[11] = here * 0.05 / (1.0 + here * 0.05);
-        let [once, twice] = weights.eval_cpu(&inputs);
-        self.albedo * (once + self.albedo * twice)
+        let out = network.evaluate(&inputs);
+        self.albedo * (out[0] + self.albedo * out[1])
     }
 }
 
@@ -157,7 +158,7 @@ fn way_out(p: Vec3, dir: Vec3) -> f32 {
 
 #[test]
 fn the_network_adds_the_light_a_path_tracer_finds() {
-    let weights = MlpWeights::from_bytes(include_bytes!("../assets/weights.bin")).unwrap();
+    let network = Network::read(SCATTERING_SNIPPET.source).unwrap();
     let mut draws = Draws(0x9E37_79B9_7F4A_7C15);
     let view = Vec3::new(1e-4, 1e-4, -1.0).normalize();
     // Behind the camera, and ahead of it.
@@ -187,7 +188,7 @@ fn the_network_adds_the_light_a_path_tracer_finds() {
                     };
                     once += albedo * phase(view.dot(sun), g) * (-smoke.depth(p, sun)).exp();
                     traced += smoke.traced(p, view, sun, &mut draws);
-                    guessed += smoke.guessed(p, view, sun, &weights);
+                    guessed += smoke.guessed(p, view, sun, &network);
                 }
                 let ratio = (once + guessed) / (once + traced);
                 println!(

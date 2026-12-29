@@ -7,7 +7,7 @@
 //!use shadow_lookup
 //!use shadow_visibility
 //!use neural_fluids_shadows
-//!use neural_fluids_mlp
+//!use neural_fluids_scattering
 //!use neural_fluids_volume_row
 //!use neural_fluids_density
 //!use sun_transmittance
@@ -56,7 +56,6 @@ struct Resolved {
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> g: NeuralFluidsGlobals;
-@group(0) @binding(2) var<uniform> mlp: MlpWeights;
 @group(0) @binding(3) var<storage, read> lights: array<GpuLight>;
 // 4 to 7: the shadow maps, where they cut the lights (`shadowed`).
 @group(0) @binding(8) var scene_depth: texture_depth_2d;
@@ -219,32 +218,32 @@ fn other_media_let_through(v: VolumeRow, p: Probes, at: vec3<f32>, uvw: vec3<f32
     return share;
 }
 
-// The network's twelve inputs (`weights` mirrors them in its tests): four
+// The network's twelve inputs (`tests/multiple_scattering.rs` repeats them): four
 // light-ward transmittances, two ambient-occlusion shells, then the local
 // density, albedo, extinction, anisotropy, phase angle and near-field step.
-fn encode_inputs(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, rho: f32, alpha: f32, g_aniso: f32, cos_phase: f32) -> array<f32, 12> {
-    var f: array<f32, 12>;
+fn encode_inputs(slot: u32, band: u32, p: Probes, uvw: vec3<f32>, rho: f32, alpha: f32, g_aniso: f32, cos_phase: f32) -> array<vec4<f32>, 3> {
+    var f: array<vec4<f32>, 3>;
     let reach = exit_units(uvw, p.wi);
     let d = vec4<f32>(min(0.05, reach), min(0.2, reach), min(0.8, reach), min(2.4, reach));
-    f[0] = exp(-shape_at(slot, band, uvw + p.wi * d.x, 0.0) * p.sigma_t * d.x);
-    f[1] = exp(-shape_at(slot, band, uvw + p.wi * d.y, 1.0) * p.sigma_t * d.y);
-    f[2] = exp(-shape_at(slot, band, uvw + p.wi * d.z, 2.0) * p.sigma_t * d.z);
-    f[3] = exp(-shape_at(slot, band, uvw + p.wi * d.w, 3.0) * p.sigma_t * d.w);
+    f[0].x = exp(-shape_at(slot, band, uvw + p.wi * d.x, 0.0) * p.sigma_t * d.x);
+    f[0].y = exp(-shape_at(slot, band, uvw + p.wi * d.y, 1.0) * p.sigma_t * d.y);
+    f[0].z = exp(-shape_at(slot, band, uvw + p.wi * d.z, 2.0) * p.sigma_t * d.z);
+    f[0].w = exp(-shape_at(slot, band, uvw + p.wi * d.w, 3.0) * p.sigma_t * d.w);
     let box_low = vec3<f32>(0.0);
     let box_high = vec3<f32>(1.0);
     let ao0 = 0.5 * (shape_at(slot, band, clamp(uvw + p.a0 * 0.12, box_low, box_high), 4.0)
         + shape_at(slot, band, clamp(uvw - p.a0 * 0.12, box_low, box_high), 4.0));
-    f[4] = exp(-ao0 * p.sigma_t * 0.12);
+    f[1].x = exp(-ao0 * p.sigma_t * 0.12);
     let ao1 = 0.5 * (shape_at(slot, band, clamp(uvw + p.a1 * 0.32, box_low, box_high), 5.0)
         + shape_at(slot, band, clamp(uvw - p.a1 * 0.32, box_low, box_high), 5.0));
-    f[5] = exp(-ao1 * p.sigma_t * 0.32);
-    f[6] = log(1.0 + rho * p.sigma_t);
-    f[7] = alpha;
-    f[8] = log(1.0 + p.sigma_t);
-    f[9] = clamp(g_aniso, -0.85, 0.85);
-    f[10] = clamp(cos_phase, -1.0, 1.0);
+    f[1].y = exp(-ao1 * p.sigma_t * 0.32);
+    f[1].z = log(1.0 + rho * p.sigma_t);
+    f[1].w = alpha;
+    f[2].x = log(1.0 + p.sigma_t);
+    f[2].y = clamp(g_aniso, -0.85, 0.85);
+    f[2].z = clamp(cos_phase, -1.0, 1.0);
     let tau = p.sigma_t * rho * 0.05;
-    f[11] = tau / (1.0 + tau);
+    f[2].w = tau / (1.0 + tau);
     return f;
 }
 
@@ -357,7 +356,7 @@ fn march_volume(index: u32, t0: f32, t1: f32, jitter: f32) {
                 light += albedo * sun_radiance * visible * (sun_phase * self_transmittance(slot, band, p, uvw));
                 if v.albedo.w > 0.0 && alpha > 1e-5 && taken > 1e-6 {
                     if !ms_valid || since >= interval {
-                        ms = mlp_eval(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, sun_cosine));
+                        ms = neural_fluids_scattering(encode_inputs(slot, band, p, uvw, rho, alpha, aniso, sun_cosine)).xy;
                         ms_valid = true;
                         since = 0u;
                     }

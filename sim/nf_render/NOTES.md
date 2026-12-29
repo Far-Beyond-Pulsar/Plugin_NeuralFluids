@@ -25,17 +25,16 @@ linear HDR RGBA f32; CPU tone map (ACES-like, Narkowicz fit) + sRGB for PNG/GIF.
 * Output: `tonemap_rgba8`, `save_png`, `to_image`, `GifWriter::new(path, delay_ms, downscale, quality, exposure)` + `add_frame_hdr` (looping, per-frame NeuQuant palette, box downscale).
   Supersampling: `samples` jittered (R2 sequence) passes accumulated in the output buffer and divided in a resolve pass.
 * `procedural`: plume, smoke ball, ball coverage, lattice/jittered particles, splash pattern (test scene generators).
-* `mlp_eval_gpu` + `MlpWeights::eval_cpu`: the parity pair.
 
 ## Shaders (`shaders/`)
 
 | file | what |
 |---|---|
-| `mlp.wgsl` | verbatim copy of the plugin's `neural_fluids_mlp.wgsl` |
 | `prep.wgsl` | `cs_prep` (inputs -> level-0 extinction + premultiplied colour + peak via atomicMax), `cs_mip` (box-filtered pyramid, 6 levels) |
 | `liquid.wgsl` | `cs_splat`, `cs_convert`, `cs_sdf`, `cs_bricks` (4^3 brick maxima for empty-space skipping) |
 | `render.wgsl` | `cs_main` (one thread per pixel: collider/ground hit, liquid iso-surface with Fresnel + one refraction bounce + Beer-Lambert + TIR up to 3 bounces, volume march `colour*T + S`), `cs_resolve` |
-| `mlp_test.wgsl` | parity harness |
+
+The network is the plugin's own file, `feature/shaders/neural_fluids_scattering.wgsl`, put before `render.wgsl`.
 
 ## What replicates the shipped feature (`neural_fluids_march.wgsl`)
 
@@ -53,8 +52,7 @@ Differences, deliberate or forced:
 
 ## Tests (`tests/render_tests.rs`, `cargo test -p nf_render --release`)
 
-All 10 pass (4090, shared with other agents' work):
-* `mlp_gpu_matches_cpu`: 4096 random in-range feature vectors, max abs diff 2.1e-7 (limit 1e-4).
+All 9 pass (4090, shared with other agents' work):
 * `sphere_transmittance_matches_beer_lambert`: voxelised sphere (R 0.5 m, sigma 1/m, 128^3), 392 pixels with chord > 0.3 m, worst relative error of T 0.42% (limit 1%).
   Rays near the limb (chord 0.2-0.3 m, 20-30 cells) reach 1.04% because the voxelised sphere radius is only exact to a fraction of a cell there; they are excluded from the assertion.
   Pixels that miss the sphere by more than 3 cells are exactly the background.

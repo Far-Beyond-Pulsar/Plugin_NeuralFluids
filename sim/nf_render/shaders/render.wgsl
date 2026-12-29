@@ -1,7 +1,7 @@
 // The renderer: one compute kernel per pixel. Camera ray -> opaque scene (ground, analytic
 // colliders) -> liquid iso-surface (reflection, one refraction bounce with absorption) ->
 // ray march of the extinction grid in front of whatever was hit (`colour * T + S`).
-// Needs `mlp: MlpWeights` bound (mlp.wgsl is concatenated before this file).
+// The network (`neural_fluids_scattering.wgsl`) is concatenated before this file.
 
 const PI: f32 = 3.14159265;
 const MAXLV: u32 = 5u;
@@ -42,15 +42,14 @@ struct Params {
 struct Frame { jitter: vec4<f32>, idx: vec4<u32> }
 
 @group(0) @binding(0) var<uniform> P: Params;
-@group(0) @binding(1) var<uniform> mlp: MlpWeights;
-@group(0) @binding(2) var<uniform> F: Frame;
-@group(0) @binding(3) var<storage, read> ext: array<f32>;
-@group(0) @binding(4) var<storage, read> colbuf: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> peakbuf: array<u32>;
-@group(0) @binding(6) var<storage, read> lfield: array<f32>;
-@group(0) @binding(7) var<storage, read> lspec: array<vec4<f32>>;
-@group(0) @binding(8) var<storage, read> lbricks: array<f32>;
-@group(0) @binding(9) var<storage, read_write> outbuf: array<vec4<f32>>;
+@group(0) @binding(1) var<uniform> F: Frame;
+@group(0) @binding(2) var<storage, read> ext: array<f32>;
+@group(0) @binding(3) var<storage, read> colbuf: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> peakbuf: array<u32>;
+@group(0) @binding(5) var<storage, read> lfield: array<f32>;
+@group(0) @binding(6) var<storage, read> lspec: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> lbricks: array<f32>;
+@group(0) @binding(8) var<storage, read_write> outbuf: array<vec4<f32>>;
 
 fn sun() -> vec3<f32> { return P.sun_dir.xyz; }
 fn vol_on() -> bool { return (P.vol_dims.w & 1u) != 0u; }
@@ -767,28 +766,28 @@ fn self_trans(p: Probes, uvw: vec3<f32>, steps: u32, jit: f32) -> f32 {
 }
 
 // The network's twelve inputs, as the shipped march builds them (see NOTES.md).
-fn encode_inputs(p: Probes, uvw: vec3<f32>, e0: f32, peak: f32, alpha: f32, g_aniso: f32, cos_phase: f32) -> array<f32, 12> {
-    var f: array<f32, 12>;
+fn encode_inputs(p: Probes, uvw: vec3<f32>, e0: f32, peak: f32, alpha: f32, g_aniso: f32, cos_phase: f32) -> array<vec4<f32>, 3> {
+    var f: array<vec4<f32>, 3>;
     let reach = exit_units(uvw, p.wi);
     let d = vec4<f32>(min(0.05, reach), min(0.2, reach), min(0.8, reach), min(2.4, reach));
     let sg = p.side;
-    f[0] = exp(-ext_at(uvw + p.wi * d.x, 0u) * sg * d.x);
-    f[1] = exp(-ext_at(uvw + p.wi * d.y, 1u) * sg * d.y);
-    f[2] = exp(-ext_at(uvw + p.wi * d.z, 2u) * sg * d.z);
-    f[3] = exp(-ext_at(uvw + p.wi * d.w, 3u) * sg * d.w);
+    f[0].x = exp(-ext_at(uvw + p.wi * d.x, 0u) * sg * d.x);
+    f[0].y = exp(-ext_at(uvw + p.wi * d.y, 1u) * sg * d.y);
+    f[0].z = exp(-ext_at(uvw + p.wi * d.z, 2u) * sg * d.z);
+    f[0].w = exp(-ext_at(uvw + p.wi * d.w, 3u) * sg * d.w);
     let lo = vec3<f32>(0.0);
     let hi = vec3<f32>(1.0);
     let ao0 = 0.5 * (ext_at(clamp(uvw + p.a0 * 0.12, lo, hi), 4u) + ext_at(clamp(uvw - p.a0 * 0.12, lo, hi), 4u));
-    f[4] = exp(-ao0 * sg * 0.12);
+    f[1].x = exp(-ao0 * sg * 0.12);
     let ao1 = 0.5 * (ext_at(clamp(uvw + p.a1 * 0.32, lo, hi), 5u) + ext_at(clamp(uvw - p.a1 * 0.32, lo, hi), 5u));
-    f[5] = exp(-ao1 * sg * 0.32);
-    f[6] = log(1.0 + e0 * sg);
-    f[7] = alpha;
-    f[8] = log(1.0 + peak * sg);
-    f[9] = clamp(g_aniso, -0.85, 0.85);
-    f[10] = clamp(cos_phase, -1.0, 1.0);
+    f[1].y = exp(-ao1 * sg * 0.32);
+    f[1].z = log(1.0 + e0 * sg);
+    f[1].w = alpha;
+    f[2].x = log(1.0 + peak * sg);
+    f[2].y = clamp(g_aniso, -0.85, 0.85);
+    f[2].z = clamp(cos_phase, -1.0, 1.0);
     let tau = e0 * sg * 0.05;
-    f[11] = tau / (1.0 + tau);
+    f[2].w = tau / (1.0 + tau);
     return f;
 }
 
@@ -850,7 +849,7 @@ fn march_volume(ro: vec3<f32>, rd: vec3<f32>, t_end: f32, jitter: f32, behind: v
                 vis = 1.0;
                 for (var c = 0u; c < min(P.size.z, 16u); c++) { vis *= col_soft(c, pos); }
                 if network && alpha > 1e-5 && taken > 1e-6 {
-                    ms = mlp_eval(encode_inputs(probes, uvw, e, peak, alpha, g_aniso, dot(to_sun, rd)));
+                    ms = neural_fluids_scattering(encode_inputs(probes, uvw, e, peak, alpha, g_aniso, dot(to_sun, rd))).xy;
                 }
                 ms_valid = true;
                 since = 0u;
