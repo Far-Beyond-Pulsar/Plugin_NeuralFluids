@@ -7,6 +7,7 @@
 //! the CFL sub-step count and no interpolation between simulation states.
 
 use helio_settings::{choice, integer, number, pick, toggle, Group, Resolved};
+use helio_settings::{following, quality_preset};
 use nf_solver::{ProjectionKind, QualityLevel};
 
 pub static NEURAL_FLUIDS: Group = Group {
@@ -21,7 +22,7 @@ pub static NEURAL_FLUIDS: Group = Group {
             true,
             "Compute neural fluids volumes. Off, the frame has no neural fluids pass",
         ),
-        pick(
+        following(quality_preset!(Text: "quarter", "half", "half", "full"), pick(
             "resolution",
             "Neural Fluids Resolution",
             "Quality",
@@ -32,8 +33,8 @@ pub static NEURAL_FLUIDS: Group = Group {
             ],
             "half",
             "The march's resolution against the frame's",
-        ),
-        pick(
+        )),
+        following(quality_preset!(Text: "32", "64", "64", "128"), pick(
             "steps",
             "Neural Fluids Steps",
             "Quality",
@@ -45,8 +46,8 @@ pub static NEURAL_FLUIDS: Group = Group {
             ],
             "64",
             "Samples along each ray through a volume",
-        ),
-        pick(
+        )),
+        following(quality_preset!(Text: "4", "2", "2", "1"), pick(
             "network_rate",
             "Neural Fluids Network Rate",
             "Quality",
@@ -57,7 +58,7 @@ pub static NEURAL_FLUIDS: Group = Group {
             ],
             "2",
             "How often the multiple-scattering network runs along a ray",
-        ),
+        )),
         toggle(
             "local_lights",
             "Neural Fluids Local Lights",
@@ -73,7 +74,7 @@ pub static NEURAL_FLUIDS: Group = Group {
             0.1,
             "How much of each frame the volumes take: lower is smoother and slower to follow changes",
         ),
-        pick(
+        following(quality_preset!(Text: "32", "48", "64", "96"), pick(
             "simulation_resolution",
             "Neural Fluids Simulation Resolution",
             "Simulation",
@@ -86,7 +87,7 @@ pub static NEURAL_FLUIDS: Group = Group {
             ],
             "64",
             "Cells along the longest side of a simulated or liquid volume's grid (the others follow its proportions); memory and compute grow with the cube",
-        ),
+        )),
         pick(
             "simulation_quality",
             "Neural Fluids Simulation Quality",
