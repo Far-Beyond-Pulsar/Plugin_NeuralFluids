@@ -18,5 +18,6 @@ pub use rows::*;
 
 pub mod component;
 pub mod records;
+mod script;
 
 pub use component::*;
