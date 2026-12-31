@@ -410,7 +410,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Generated {
         }
         s
     };
-    let mut solid_vel = vec![[0.0f32; 3]; 4];
+    let mut solid_vel = [[0.0f32; 3]; 4];
     if cfg.obstacle_velocity {
         for sv in solid_vel.iter_mut().skip(1) {
             if rng.chance(0.5) {

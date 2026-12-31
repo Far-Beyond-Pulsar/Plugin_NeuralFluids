@@ -12,7 +12,7 @@ use nf_neural::eval::{evaluate, loss_and_grad, EvalReport, LossCfg, LossOut};
 use nf_neural::net::{macs_per_cell, param_count, Adam, Net, NetConfig};
 use rayon::prelude::*;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// The engine's capped log (`engine_fs::disk_budget::CappedLog`), compiled from its own file: it uses only `std`,
@@ -126,7 +126,7 @@ fn parse() -> Args {
     a
 }
 
-fn load_or_make(dir: &PathBuf, name: &str, count: usize, seed0: u64, cfg: &GenConfig) -> Vec<Case> {
+fn load_or_make(dir: &Path, name: &str, count: usize, seed0: u64, cfg: &GenConfig) -> Vec<Case> {
     let p = dir.join(name);
     if let Ok(v) = dump::read_cases(&p) {
         if v.len() == count {

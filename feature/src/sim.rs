@@ -970,7 +970,7 @@ fn is_lost(fill: &Fill) -> bool {
 }
 
 impl Volume {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

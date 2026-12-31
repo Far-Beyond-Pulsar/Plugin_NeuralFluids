@@ -1319,7 +1319,6 @@ impl FluidSystem {
                 self.colliders.begin_submit();
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
                 timer.mark(&mut enc);
-                #[allow(clippy::redundant_closure_call)]
                 ($body)(&mut *self, &mut enc);
                 timer.mark(&mut enc);
                 timer.resolve(&mut enc);

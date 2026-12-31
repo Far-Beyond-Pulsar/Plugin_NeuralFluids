@@ -1038,7 +1038,7 @@ pub fn cpu_stats(
 #[cfg(feature = "standalone")]
 /// Write one projection case in the `NFPC` format of DESIGN.md (`q_prev` / `q_ref` default to zeros / NaN).
 // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub fn dump_case(
     gpu: &Gpu,
     g: &MacBuffers,

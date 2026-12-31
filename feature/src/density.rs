@@ -72,6 +72,10 @@ pub struct NeuralFluidsDensityPorts {
     bands: Port<Texture>,
     probe: Port<Value<FluidsProbe>>,
     /// The low part of the sun transmittance, where it casts.
+    #[expect(
+        dead_code,
+        reason = "declared so the graph orders the pass after its writer"
+    )]
     sun: Option<(Port<Texture>, Port<Buffer>)>,
 }
 
