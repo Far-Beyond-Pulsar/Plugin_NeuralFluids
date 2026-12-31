@@ -25,7 +25,6 @@ helio-tasks = { workspace = true }
 nf_core = { workspace = true }
 nf_solver = { workspace = true }
 nf_liquid = { workspace = true }
-pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
@@ -36,6 +35,9 @@ tracing = { workspace = true }
 # Reads the scattering network back, to hold it to a path tracer.
 helio-network-fit = { workspace = true }
 helio-pass-media-composite = { workspace = true }
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 png = { workspace = true }
-pollster = "=0.4.0"
+pollster = { workspace = true }
+
+[lints]
+workspace = true

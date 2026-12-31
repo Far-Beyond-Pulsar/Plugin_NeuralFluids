@@ -47,7 +47,7 @@ helio-core = { workspace = true }
 helio-scene-join = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
-pollster = "=0.4.0"
+pollster = { workspace = true }
 glam = { workspace = true }
 physics_plugin = { workspace = true }
 helio-frame-api = { workspace = true }

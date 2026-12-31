@@ -8,11 +8,14 @@ license = "MPL-2.0"
 publish = false
 autobins = false
 [dependencies]
-rayon = "1"
-bytemuck = { version = "1", features = ["derive"] }
+rayon = { workspace = true }
+bytemuck = { workspace = true }
 
 # Named `nfn_train`, not `train`: another crate of this workspace also has a `train` binary and both land in
 # the shared target directory as train.exe, so `cargo run --bin train` ran whichever was built last.
 [[bin]]
 name = "nfn_train"
 path = "src/bin/train/main.rs"
+
+[lints]
+workspace = true
