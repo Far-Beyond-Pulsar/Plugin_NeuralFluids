@@ -36,6 +36,9 @@ tracing = { workspace = true }
 # Reads the scattering network back, to hold it to a path tracer.
 helio-network-fit = { workspace = true }
 helio-pass-media-composite = { workspace = true }
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 png = { workspace = true }
-pollster = "=0.4.0"
+pollster = { workspace = true }
+
+[lints]
+workspace = true

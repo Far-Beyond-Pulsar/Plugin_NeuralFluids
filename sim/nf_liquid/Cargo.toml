@@ -13,18 +13,21 @@ default = ["standalone"]
 standalone = ["nf_core/standalone", "nf_solver/standalone"]
 
 [dependencies]
-nf_core = { path = "../nf_core", default-features = false }
-nf_solver = { path = "../nf_solver", default-features = false }
-wgpu = "31"
-bytemuck = { version = "1", features = ["derive"] }
+nf_core = { workspace = true }
+nf_solver = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
 
 
 # Not `bench`: nf_solver has a `bench` example and both would land on one file of the shared target directory.
 
 [dev-dependencies]
 # The assembled kernels are validated without a device.
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 
 [[example]]
 name = "liquid_bench"
 path = "examples/bench.rs"
+
+[lints]
+workspace = true
