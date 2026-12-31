@@ -12,11 +12,18 @@ license = "MPL-2.0"
 publish = false
 
 [workspace.dependencies]
+# What the members inherit. Inside the engine's workspace its root provides
+# them, but the game SDK copy reads this table.
+nf_core = { path = "nf_core", default-features = false }
+nf_solver = { path = "nf_solver", default-features = false }
+naga = "31"
 wgpu = "31"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 rayon = "1"
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+
+[workspace.lints]
 
 [profile.release]
 opt-level = 3
