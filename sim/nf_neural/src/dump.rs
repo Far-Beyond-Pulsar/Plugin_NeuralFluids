@@ -51,7 +51,7 @@ pub fn read_case<R: Read>(r: &mut R) -> io::Result<Case> {
 }
 
 // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub fn write_cases(path: &std::path::Path, cases: &[Case]) -> io::Result<()> {
     let mut w = io::BufWriter::new(std::fs::File::create(path)?);
     for c in cases {
@@ -61,7 +61,7 @@ pub fn write_cases(path: &std::path::Path, cases: &[Case]) -> io::Result<()> {
 }
 
 // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub fn read_cases(path: &std::path::Path) -> io::Result<Vec<Case>> {
     let mut r = io::BufReader::new(std::fs::File::open(path)?);
     let mut v = Vec::new();
