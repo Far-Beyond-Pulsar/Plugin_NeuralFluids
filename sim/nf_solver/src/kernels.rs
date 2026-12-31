@@ -591,7 +591,6 @@ pub enum NoPass {}
 
 impl<'a, K: KernelSet> Rec<'a, NoPass, K> {
     /// A compute pass on `enc` recording through `ctx`.
-    #[allow(clippy::new_ret_no_self)] // the pass type is the encoder's
     pub fn new<E: Encoder + ?Sized>(
         ctx: &'a mut Ctx<K>,
         enc: &'a mut E,

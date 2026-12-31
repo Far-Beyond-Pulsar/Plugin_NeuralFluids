@@ -126,7 +126,6 @@ pub struct NeuralFluidsPass {
     decls: Vec<PortDecl>,
     io: NeuralFluidsPorts,
     settings: NeuralFluidsSettings,
-    has_reprojection: bool,
 
     resolve_pipeline: wgpu::ComputePipeline,
     march_pipeline: wgpu::ComputePipeline,
@@ -509,7 +508,6 @@ impl NeuralFluidsPass {
             decls: io.into_ports(),
             io: ports,
             settings,
-            has_reprojection,
             resolve_pipeline,
             march_pipeline,
             march_layout,

@@ -153,7 +153,7 @@ pub struct EvalReport {
     pub win_net2_vs_vcycle: f64,
 }
 
-fn median(v: &mut Vec<f64>) -> f64 {
+fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     if v.is_empty() {
         0.0

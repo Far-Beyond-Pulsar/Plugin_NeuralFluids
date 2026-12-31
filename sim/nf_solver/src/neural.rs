@@ -184,7 +184,7 @@ fn plan(net: &Net) -> Result<(Vec<Ten>, Vec<Op>), NeuralError> {
 
 /// The weights as the kernels read them: the vec4s, per layer the offsets `(weights, bias)` inside its own buffer,
 /// and each layer's range in the vec4s.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 fn pack_weights(net: &Net) -> (Vec<[f32; 4]>, Vec<(usize, usize)>, Vec<(usize, usize)>) {
     // weights, repacked: per layer bias (co4 vec4) then [tap][ci][co4] vec4
     let mut wv: Vec<[f32; 4]> = vec![];
@@ -245,7 +245,7 @@ struct StepSource {
 
 /// The kernels of `net` over `dims` cells (padded: `pdims`), in the order they run. `fuse0` puts the input assembly
 /// into the first convolution.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn step_sources(
     net: &Net,
     dims: [u32; 3],
@@ -1124,9 +1124,9 @@ fn block_for(d: [u32; 3], co: usize) -> [u32; 3] {
         .unwrap_or_else(|| vec![2, 2, 1]);
     if cells >= thr
         && b.len() == 3
-        && d[0] % b[0] == 0
-        && d[1] % b[1] == 0
-        && d[2] % b[2] == 0
+        && d[0].is_multiple_of(b[0])
+        && d[1].is_multiple_of(b[1])
+        && d[2].is_multiple_of(b[2])
         && co * (b[0] * b[1] * b[2]) as usize <= 8
     {
         [b[0], b[1], b[2]]

@@ -232,7 +232,7 @@ impl ShapeCache {
             keys.truncate(MAX_SHAPES as usize);
         }
         self.held.retain(|key, _| keys.contains(key));
-        if self.frames % RELOAD_CHECK_FRAMES == 0 {
+        if self.frames.is_multiple_of(RELOAD_CHECK_FRAMES) {
             self.held.retain(|&key, held| {
                 let Some(source) = source_of(key) else {
                     return false;

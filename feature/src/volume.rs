@@ -55,19 +55,19 @@ pub fn build_mip_bytes(dims: [u32; 3], base: &[u8], mode: MipMode) -> Vec<Vec<u8
         let cdy = cur[1];
         for z in 0..next[2] {
             let z0 = (z * cur[2] / next[2]).min(cur[2] - 1);
-            let z1 = (((z + 1) * cur[2] + next[2] - 1) / next[2]).clamp(z0 + 1, cur[2]);
+            let z1 = ((z + 1) * cur[2]).div_ceil(next[2]).clamp(z0 + 1, cur[2]);
             for y in 0..next[1] {
                 let y0 = (y * cur[1] / next[1]).min(cur[1] - 1);
-                let y1 = (((y + 1) * cur[1] + next[1] - 1) / next[1]).clamp(y0 + 1, cur[1]);
+                let y1 = ((y + 1) * cur[1]).div_ceil(next[1]).clamp(y0 + 1, cur[1]);
                 for x in 0..next[0] {
                     let x0 = (x * cur[0] / next[0]).min(cur[0] - 1);
-                    let x1 = (((x + 1) * cur[0] + next[0] - 1) / next[0]).clamp(x0 + 1, cur[0]);
+                    let x1 = ((x + 1) * cur[0]).div_ceil(next[0]).clamp(x0 + 1, cur[0]);
                     let mut sum = 0u32;
                     let mut count = 0u32;
                     let mut mx = 0u8;
                     for zz in z0..z1 {
                         for yy in y0..y1 {
-                            let row = (zz * cdx * cdy + yy * cdx) as usize;
+                            let row = zz * cdx * cdy + yy * cdx;
                             for xx in x0..x1 {
                                 let v = prev[row + xx];
                                 sum += v as u32;

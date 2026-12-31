@@ -95,7 +95,7 @@ pub fn speed_slice(s: &FluidSystem, axis: usize, idx: usize, vmax: f32) -> Img {
 
 /// Rows of panels (left to right), nearest-neighbour upscaled by `scale`, 2 px gaps.
 // A real path from a headless tool, never a project file (Pulsar: architecture/std-fs-allowed.txt).
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub fn save_rows(
     path: &std::path::Path,
     rows: &[Vec<Img>],
