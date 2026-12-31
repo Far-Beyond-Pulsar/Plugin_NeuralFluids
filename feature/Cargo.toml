@@ -25,7 +25,6 @@ helio-tasks = { workspace = true }
 nf_core = { workspace = true }
 nf_solver = { workspace = true }
 nf_liquid = { workspace = true }
-pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
