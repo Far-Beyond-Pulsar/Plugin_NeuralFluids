@@ -960,6 +960,15 @@ fn on_worker(title: &str, work: impl FnOnce() -> Vec<[f32; 4]> + Send + 'static)
     cell
 }
 
+/// Whether the job that computes `fill` ended without it.
+fn is_lost(fill: &Fill) -> bool {
+    // The count first: a job that ends in between has set the cell by then, which the
+    // fence makes seen here.
+    let has_ended = Arc::strong_count(fill) == 1;
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+    has_ended && fill.get().is_none()
+}
+
 impl Volume {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1207,7 +1216,15 @@ impl Volume {
 
     /// Upload the initial fill once its worker finished (one upload).
     fn upload_fill(&mut self) {
-        let Some(points) = self.fill.as_ref().and_then(|f| f.get()) else {
+        let Some(fill) = &self.fill else {
+            return;
+        };
+        if is_lost(fill) {
+            tracing::warn!("neural fluids: the initial fill was not made; the volume starts empty");
+            self.fill = None;
+            return;
+        }
+        let Some(points) = fill.get() else {
             return;
         };
         match &mut self.solver {
@@ -1236,6 +1253,21 @@ mod tests {
         }
         row.extent = [half.x, half.y, half.z, 1.0];
         row
+    }
+
+    #[test]
+    fn a_dead_fill_job_is_seen_to_be_lost() {
+        let fill = on_worker("A fill that fails", || panic!("expected by the test"));
+        let started = std::time::Instant::now();
+        while !is_lost(&fill) {
+            assert!(started.elapsed().as_secs() < 30, "still waiting");
+            std::thread::yield_now();
+        }
+        let made = on_worker("A fill", Vec::new);
+        while made.get().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(!is_lost(&made));
     }
 
     #[test]
