@@ -39,6 +39,11 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const SIDE: u32 = 48;
 
 fn gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    gpu_binding(None)
+}
+
+/// A device that binds at most `storage` buffers per stage, when that is said.
+fn gpu_binding(storage: Option<u32>) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     pollster::block_on(async {
         let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor().with_env());
         let adapter = instance.request_adapter(&Default::default()).await.ok()?;
@@ -46,13 +51,26 @@ fn gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
         // limits, as the engine's device asks.
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                required_limits: adapter.limits(),
+                required_limits: binding_at_most(adapter.limits(), storage),
                 ..Default::default()
             })
             .await
             .ok()?;
         Some((Arc::new(device), Arc::new(queue)))
     })
+}
+
+/// `limits`, with at most `storage` storage buffers in any stage.
+fn binding_at_most(limits: wgpu::Limits, storage: Option<u32>) -> wgpu::Limits {
+    let Some(most) = storage else {
+        return limits;
+    };
+    wgpu::Limits {
+        max_storage_buffers_per_shader_stage: most,
+        max_storage_buffers_in_vertex_stage: most,
+        max_storage_buffers_in_fragment_stage: most,
+        ..limits
+    }
 }
 
 struct Scene {
@@ -1327,6 +1345,30 @@ fn a_light_gas_rises_and_a_heavy_one_sinks() {
         heavy < heavy_emitter - 0.1,
         "the heavy gas sank from its emitter: {heavy} vs {heavy_emitter}"
     );
+}
+
+/// A device that binds fewer storage buffers than the solver needs draws its
+/// frames without an error: simulated and liquid volumes hold no medium.
+#[test]
+fn a_device_that_binds_too_few_storage_buffers_holds_no_medium() {
+    let Some((device, queue)) = gpu_binding(Some(8)) else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    assert_eq!(device.limits().max_storage_buffers_per_shader_stage, 8);
+    let centre = Vec3::new(0.0, 1.0, 0.0);
+    let rows = [
+        volume(centre, Vec3::ONE, SIMULATED_SHAPE_KEY, gas(0.4, -0.6)),
+        volume(centre, Vec3::ONE, LIQUID_SHAPE_KEY, pool(0.5)),
+    ];
+    let mut h = Harness::new(device.clone(), queue.clone(), &rows, &[]);
+    for _ in 0..30 {
+        h.frame(1.0 / 60.0);
+    }
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let density = h.density();
+    assert!(density.sim_density().is_none(), "a band was made");
+    assert_eq!(density.simulations().bytes(), 0);
 }
 
 #[test]
