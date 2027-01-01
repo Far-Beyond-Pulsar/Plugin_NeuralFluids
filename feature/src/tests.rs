@@ -374,3 +374,35 @@ fn a_still_view_reads_its_history_unblurred() {
         );
     }
 }
+
+#[test]
+fn simulation_quality_and_budget_settings_reach_the_simulation() {
+    use helio_settings::Value;
+    use nf_solver::QualityLevel;
+
+    let with = |resolution: &'static str, quality: &'static str, steps: f64, memory: f64| {
+        NeuralFluidsSettings::from_settings(&crate::settings::NEURAL_FLUIDS.resolve(
+            |key| match key {
+                "simulation_resolution" => Some(Value::Text(resolution.into())),
+                "simulation_quality" => Some(Value::Text(quality.into())),
+                "simulation_max_steps" => Some(Value::Number(steps)),
+                "simulation_memory" => Some(Value::Number(memory)),
+                _ => None,
+            },
+        ))
+    };
+    let low = with("32", "fastest", 1.0, 64.0);
+    assert_eq!((low.sim_side, low.sim_max_steps), (32, 1));
+    assert_eq!(low.sim_quality, QualityLevel::Fastest);
+    assert_eq!(low.sim_memory_bytes, 64 << 20);
+    let high = with("128", "max", 8.0, 8192.0);
+    assert_eq!((high.sim_side, high.sim_max_steps), (128, 8));
+    assert_eq!(high.sim_quality, QualityLevel::Max);
+    assert_eq!(high.sim_memory_bytes, 8192 << 20);
+    // What is out of range is brought into it, and a name nothing offers
+    // leaves the default.
+    let odd = with("1000", "best", 100.0, 1.0);
+    assert_eq!((odd.sim_side, odd.sim_max_steps), (64, 8));
+    assert_eq!(odd.sim_quality, QualityLevel::Faithful);
+    assert_eq!(odd.sim_memory_bytes, 64 << 20);
+}
