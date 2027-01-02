@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Neural Fluids (pulsar.neural_fluids): the fluid volume component, its rows and the plugin's Helio feature set"
 
+[package.metadata.cargo-shear]
+# `ignored`: named only by what the macros expand to, or to turn on a feature.
+ignored = ["helio_component", "pulsar_world_registry", "tracing"]
+
 # The plugin's root crate (`neural_fluids_plugin`) submits what this crate
 # defines: the component class, the scene rows and the render feature.
 [lib]

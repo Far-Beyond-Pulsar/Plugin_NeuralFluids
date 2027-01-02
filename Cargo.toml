@@ -34,7 +34,6 @@ helio = { workspace = true, optional = true }
 pulsar_settings = { workspace = true }
 neural_fluids_editor = { workspace = true, optional = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
-pulsar_world_registry = { workspace = true }
 ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
