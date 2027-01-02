@@ -19,7 +19,7 @@ const LEVEL: &str = r#"{
 }"#;
 
 #[test]
-#[allow(clippy::disallowed_methods)] // A level file outside any project.
+#[expect(clippy::disallowed_methods)] // A level file outside any project.
 fn a_level_saved_with_neural_fog_loads_with_a_fluid_volume() {
     let path = std::env::temp_dir().join(format!("neural-fog-{}.level", std::process::id()));
     std::fs::write(&path, LEVEL).unwrap();

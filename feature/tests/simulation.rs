@@ -1166,7 +1166,7 @@ impl Harness {
 
     // The frame goes to the target directory's scratch, not a project: the
     // disk directly.
-    #[allow(clippy::disallowed_methods)]
+    #[expect(clippy::disallowed_methods)]
     fn save_png(&self, name: &str) -> std::path::PathBuf {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1208,7 +1208,7 @@ impl Harness {
 
 /// `<target dir>/tmp/neural_fluids`: the shared target's scratch, never the
 /// source tree.
-#[allow(clippy::disallowed_methods)] // the target directory, not a project
+#[expect(clippy::disallowed_methods)] // the target directory, not a project
 fn scratch() -> std::path::PathBuf {
     // CARGO_TARGET_TMPDIR is the target directory's `tmp` for integration tests.
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("neural_fluids");

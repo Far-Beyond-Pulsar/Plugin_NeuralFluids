@@ -1,5 +1,8 @@
 //! GPU network vs the CPU `Net::forward` reference (parity), on synthetic cases, solver dumps and padded sizes,
 //! and the `Projection::Neural` wiring. Run: `cargo test -p nf_solver --release --test neural -- --nocapture`.
+
+#![expect(clippy::disallowed_methods)]
+
 mod common;
 use common::*;
 use nf_neural::case::{Case, FLUID, SOLID};

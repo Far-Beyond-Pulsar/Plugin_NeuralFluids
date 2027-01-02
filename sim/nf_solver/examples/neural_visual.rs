@@ -2,6 +2,9 @@
 //! seed-free setup) simulated with different projections at about equal GPU time, compared with the Exact solve:
 //! slice images (`sim/out/bench/visual_<scene>.png`, one row per method, columns = times) and
 //! `sim/out/bench/visual_<scene>.csv` with smoke mass, field difference to Exact, grid-scale noise.
+
+#![expect(clippy::disallowed_methods)]
+
 use nf_core::Gpu;
 use nf_neural::net::Net;
 use nf_solver::imgdump::*;

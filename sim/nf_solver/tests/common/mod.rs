@@ -9,7 +9,7 @@ static P: OnceLock<Option<Arc<Pipes>>> = OnceLock::new();
 
 /// Shared headless device, `None` (test skips) when the machine has no adapter.
 pub fn gpu() -> Option<Arc<Gpu>> {
-    G.get_or_init(|| Gpu::new()).clone()
+    G.get_or_init(Gpu::new).clone()
 }
 pub fn pipes() -> Option<Arc<Pipes>> {
     let g = gpu()?;

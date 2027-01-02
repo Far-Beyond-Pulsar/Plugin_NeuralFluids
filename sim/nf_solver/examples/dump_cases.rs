@@ -2,6 +2,9 @@
 //! times and two sizes each -> `sim/out/dumps/gas_<scene>_<WxHxD>_s<step>.nfpc` and `sim/out/dumps/MANIFEST_gas.txt`.
 //! No crops: every case is a whole domain at its native size (q_prev = the warm start the solver had,
 //! q_ref = Exact solve to 1e-6).
+
+#![expect(clippy::disallowed_methods)]
+
 use nf_solver::casedump::*;
 use nf_solver::*;
 use std::io::Write;

@@ -4,6 +4,8 @@
 //! cargo run --release -p helio-pass-neural-fluids --example export_vol -- Cumulus 3 256 cloud.vol
 //! ```
 
+#![expect(clippy::disallowed_methods)]
+
 use helio_pass_neural_fluids::presets::{generate_volume, VolumeKind};
 use helio_pass_neural_fluids::volume::{VOL_MAGIC, VOL_VERSION};
 

@@ -140,14 +140,12 @@ fn liquid_case(
 
 fn blob_labels(x: usize, y: usize, z: usize) -> u32 {
     let (fx, fy, fz) = (x as f32 - 16.0, y as f32 - 22.0, z as f32 - 16.0);
-    if y < 9 {
-        FLUID
-    } else if (fx * fx + fy * fy + fz * fz).sqrt() < 5.0 {
+    if y < 9 || (fx * fx + fy * fy + fz * fz).sqrt() < 5.0 {
         FLUID
     } else if (x as f32 - 8.0).powi(2) + (y as f32 - 12.0).powi(2) + (z as f32 - 22.0).powi(2) < 9.0
     {
         SOLID
-    } else if y >= 9 && y < 14 && x > 20 && z < 10 {
+    } else if (9..14).contains(&y) && x > 20 && z < 10 {
         FLUID // a free-surface step next to the pool
     } else {
         0
