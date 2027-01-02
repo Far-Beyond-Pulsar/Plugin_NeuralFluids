@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 static G: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
 fn gpu() -> Option<Arc<Gpu>> {
-    G.get_or_init(|| Gpu::new()).clone()
+    G.get_or_init(Gpu::new).clone()
 }
 
 fn dam(gpu: &Arc<Gpu>, level: LiquidQuality) -> LiquidSystem {

@@ -3,6 +3,9 @@
 //! (`bench,scene,variant,metric,value,unit`, see `nf_report/SCHEMA.md`).
 //! Each variant is timed in `ROUNDS` alternating rounds (GPU timestamps, `step_timed`); the round with the lowest
 //! median is kept, because other work on the GPU only ever adds time. Run it alone.
+
+#![expect(clippy::disallowed_methods)]
+
 use nf_core::Gpu;
 use nf_solver::*;
 use std::fmt::Write;
@@ -70,7 +73,7 @@ fn main() {
                     let r = run(&gpu, scene, n, &FluidPreset::of(*l));
                     if best[i]
                         .as_ref()
-                        .map_or(true, |b| median(&r.ms) < median(&b.ms))
+                        .is_none_or(|b| median(&r.ms) < median(&b.ms))
                     {
                         best[i] = Some(r);
                     }

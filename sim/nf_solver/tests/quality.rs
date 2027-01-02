@@ -314,27 +314,9 @@ fn w_cycle_repairs_the_checkerboard_case() {
     };
     let mut out = vec![];
     for (name, rho, open) in &cs {
-        let (_, fv) = mg_factor_t(
-            &gpu,
-            |x, y, z| rho(x, y, z),
-            *open,
-            [64, 64, 64],
-            ProjectionTuning::default(),
-        );
-        let (_, f1) = mg_factor_t(
-            &gpu,
-            |x, y, z| rho(x, y, z),
-            *open,
-            [64, 64, 64],
-            w1.clone(),
-        );
-        let (_, f2) = mg_factor_t(
-            &gpu,
-            |x, y, z| rho(x, y, z),
-            *open,
-            [64, 64, 64],
-            w2.clone(),
-        );
+        let (_, fv) = mg_factor_t(&gpu, rho, *open, [64, 64, 64], ProjectionTuning::default());
+        let (_, f1) = mg_factor_t(&gpu, rho, *open, [64, 64, 64], w1.clone());
+        let (_, f2) = mg_factor_t(&gpu, rho, *open, [64, 64, 64], w2.clone());
         println!("{name:32} V {fv:.3}  W(1 level) {f1:.3}  W(2 levels) {f2:.3}");
         out.push((fv, f1, f2));
     }

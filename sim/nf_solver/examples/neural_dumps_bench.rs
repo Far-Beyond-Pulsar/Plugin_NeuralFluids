@@ -2,6 +2,9 @@
 //! (solver dumps of gas and liquid scenes in `sim/out/dumps`, plus synthetic cases at 1000:1 and mixed density
 //! ratios), one projection from the stored warm start, measured against the stored `D` and the Exact reference.
 //! Output: `sim/out/bench/dump_cases.csv` (one row per group x configuration).
+
+#![expect(clippy::disallowed_methods)]
+
 use nf_core::{Gpu, GpuTimer};
 use nf_neural::case::{Case, AIR, FLUID};
 use nf_neural::dataset::{generate, GenConfig};
@@ -120,7 +123,7 @@ fn configs() -> Vec<Cfg> {
 }
 
 fn singular_of(c: &Case) -> bool {
-    if c.label.iter().any(|&l| l == AIR) {
+    if c.label.contains(&AIR) {
         return false;
     }
     let [nx, ny, nz] = c.dims;

@@ -1,6 +1,9 @@
 //! `cargo run --release -p nf_solver --example neural_report` : reads the CSVs of `sim/out/bench/` and writes
 //! `sim/out/bench/tables.md` (equal-time tables, step cost). CPU only. Also rewrites `closed_loop.csv` with
 //! quoted label / kind fields if the benchmark wrote them unquoted (labels like `V(2,2)` contain commas).
+
+#![expect(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -168,7 +171,7 @@ fn main() {
                     let tm = geomean(t);
                     if tm <= b {
                         let (dm, lm) = (geomean(d), geomean(l));
-                        if best.as_ref().map_or(true, |x| dm < x.1) {
+                        if best.as_ref().is_none_or(|x| dm < x.1) {
                             best = Some((lab.clone(), dm, lm, tm));
                         }
                     }

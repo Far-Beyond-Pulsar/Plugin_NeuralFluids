@@ -116,10 +116,10 @@ fn species_mass_conservation_closed_box() {
         let c: Vec<[f32; 4]> = (0..s.n_cells())
             .map(|i| {
                 let (x, y, z) = (i % 32, (i / 32) % 32, i / 1024);
-                let r = (((x as f32 - 11.0).powi(2)
+                let r = ((x as f32 - 11.0).powi(2)
                     + (y as f32 - 16.0).powi(2)
-                    + (z as f32 - 16.0).powi(2)) as f32)
-                    .sqrt();
+                    + (z as f32 - 16.0).powi(2))
+                .sqrt();
                 [(1.0 - (r - 6.0) / 2.0).clamp(0.0, 1.0), 0.0, 0.0, 0.0]
             })
             .collect();
