@@ -245,6 +245,7 @@ pub mod kern {
     ) {
         #[cfg(target_arch = "x86_64")]
         if has_avx() {
+            // SAFETY: `has_avx` found the `avx2` and `fma` that the function is compiled for.
             return unsafe { fwd_plane_avx(out, input, w, bias, cin, co, z, d, act) };
         }
         fwd_plane_impl(out, input, w, bias, cin, co, z, d, act)
@@ -261,6 +262,7 @@ pub mod kern {
     ) {
         #[cfg(target_arch = "x86_64")]
         if has_avx() {
+            // SAFETY: `has_avx` found the `avx2` and `fma` that the function is compiled for.
             return unsafe { bwd_plane_avx(gin, gout, w, cin, cout, ci, z, d) };
         }
         bwd_plane_impl(gin, gout, w, cin, cout, ci, z, d)
@@ -268,6 +270,7 @@ pub mod kern {
     fn wgrad(gw: &mut [f32], gout: &[f32], input: &[f32], d: [usize; 3]) {
         #[cfg(target_arch = "x86_64")]
         if has_avx() {
+            // SAFETY: `has_avx` found the `avx2` and `fma` that the function is compiled for.
             return unsafe { wgrad_avx(gw, gout, input, d) };
         }
         wgrad_impl(gw, gout, input, d)
