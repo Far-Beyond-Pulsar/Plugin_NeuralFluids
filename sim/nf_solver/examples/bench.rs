@@ -2,7 +2,7 @@
 //! wall clock, mean over 20 back-to-back submissions, median of 5 repeats) and the divergence left after 40 steps.
 use nf_solver::*;
 
-fn median(v: &mut Vec<f64>) -> f64 {
+fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     v[v.len() / 2]
 }
@@ -74,7 +74,7 @@ fn main() {
             for _ in 0..5 {
                 rep.push(s.time_stages(0.02, 20));
             }
-            let m = |f: fn(&StageTimes) -> f64| median(&mut rep.iter().map(f).collect());
+            let m = |f: fn(&StageTimes) -> f64| median(&mut rep.iter().map(f).collect::<Vec<_>>());
             println!(
                 "{name:12} project {:7.3} ms | advect {:6.3} cells+faces {:6.3} forces {:6.3} | step total {:7.3} ms | div/|D| after 40 steps {:.2e} | dispatches {:?}",
                 m(|t| t.project_ms), m(|t| t.advect_ms), m(|t| t.cells_faces_ms), m(|t| t.forces_ms), m(|t| t.total_ms), ratio, s.dispatch_counts()

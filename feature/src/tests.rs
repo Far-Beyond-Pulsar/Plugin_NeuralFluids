@@ -221,7 +221,7 @@ fn a_still_view_reads_its_history_unblurred() {
         cache: None,
     });
 
-    let projection = glam::Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1);
+    let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
     let jittered = |jitter: [f32; 2]| {
         glam::Mat4::from_translation(glam::vec3(jitter[0], jitter[1], 0.0)) * projection
     };

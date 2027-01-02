@@ -5,6 +5,9 @@
 //! the solver used), `q_prev` is the warm start the solver had (`g.q` before the step), `q_ref` an Exact solve
 //! of that case. Reported in the log: the residual of the solver's own `q` against the recovered D (a check that
 //! the recovery is right: ~1e-2 for 2 x V(2,2), ~1 if it were wrong).
+
+#![expect(clippy::disallowed_methods)]
+
 use nf_liquid::*;
 use nf_solver::casedump::*;
 use nf_solver::*;

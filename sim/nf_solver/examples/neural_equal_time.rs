@@ -3,6 +3,9 @@
 //! sampled every 10 steps (max|div|/max|D| after projection, L2 and max relative residual), GPU time of the
 //! projection stage (timestamp queries, median / min / max of 60 runs) on the final state.
 //! Output: `sim/out/bench/closed_loop.csv` (one row per scene x configuration), appended per row.
+
+#![expect(clippy::disallowed_methods)]
+
 use nf_core::{Gpu, GpuTimer};
 use nf_neural::net::Net;
 use nf_solver::neural::*;
@@ -189,7 +192,7 @@ fn quiet_probe(gpu: &Gpu, tries: u32) -> (u32, bool) {
     (u, true)
 }
 
-fn pct(v: &mut Vec<f64>, p: f64) -> f64 {
+fn pct(v: &mut [f64], p: f64) -> f64 {
     if v.is_empty() {
         return f64::NAN;
     }

@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 mod common;
 use common::*;
 use nf_solver::kernels::Pipes;

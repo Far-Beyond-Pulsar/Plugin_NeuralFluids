@@ -575,10 +575,10 @@ mod tests {
         for s in 0..total {
             let g = generate(1000 + s, &cfg);
             let c = &g.case;
-            if c.label.iter().any(|&l| l == AIR) {
+            if c.label.contains(&AIR) {
                 air += 1;
             }
-            if c.label.iter().any(|&l| l == SOLID) {
+            if c.label.contains(&SOLID) {
                 solid += 1;
             }
             if c.q_prev.iter().all(|&v| v == 0.0) {
@@ -631,7 +631,7 @@ mod tests {
             assert!(c.q_ref.iter().all(|v| v.is_finite()));
         }
         eprintln!("air {air} solid {solid} open {open_cases} zero_warm {zero_warm} max_beta_ratio {max_ratio} unsolved {bad}/{total}");
-        assert!(air >= 10 && solid >= 15 && open_cases >= 3 && zero_warm >= 15 && zero_warm <= 50);
+        assert!(air >= 10 && solid >= 15 && open_cases >= 3 && (15..=50).contains(&zero_warm));
         assert!(max_ratio > 500.0, "max beta ratio {max_ratio}");
         assert!(
             bad == 0,
