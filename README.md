@@ -1,13 +1,38 @@
-# Plugin_NeuralFluids
+# Neural Fluids
 
 Real-time **fluids** for [Pulsar](https://github.com/Far-Beyond-Pulsar/Pulsar-Native): gas and smoke simulated on a
 MAC grid, and FLIP particle liquids, both stepped by GPU solvers inside the engine's frame. A Helio volume march draws
 them, and its multiple scattering comes from a small frozen network (12 → 16 → 16 → 2, 2,096 bytes) evaluated in WGSL.
 No ML runtime, nothing trained or loaded from outside at run time.
 
+## Getting started
+
+In the level editor:
+
+1. Add **Fluid Volume** from the level editor's environment entries.
+2. Make sure the level has a **directional light** (the sun). Without one the medium only dims what is behind it, emits,
+   and is lit by lamps.
+3. Move, rotate and scale the object; set **size** on the component.
+4. Pick a **density source**: a preset and seed, a [`.vol` file](#your-own-volumes-vol), a simulated gas, or a liquid.
+
+## What you need
+
+- [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native). The plugin comes with its source (`plugins/vendor/neural_fluids`), so there is nothing else to download. It is on by default. To turn it off for a project, add `"pulsar.neural_fluids" = false` under `[plugins]` in the project's `Pulsar.toml`.
+- A graphics card that allows at least 14 storage buffers per shader stage, for simulated gas and liquid.
+- A directional light in the level (the lights plugin). Without lights the medium only dims and glows.
+
 Every image below is a real simulation rendered by this plugin's solver workspace ([`sim/`](sim/README.md)), 480x270
 loops on an RTX 4090. Gas scenes run on 96-128 cubed grids with the Faithful preset; liquids are GPU FLIP with 1.5-4.5
 million particles.
+
+## Contents
+
+[Getting started](#getting-started) · [The component](#the-component) · [Settings](#settings) ·
+[Your own volumes](#your-own-volumes-vol) · [How it works](#how-it-works) · [The scattering network](#the-scattering-network) ·
+[Performance](#performance) · [Limits](#limits) · [Troubleshooting](#troubleshooting) · [Developing](#developing) ·
+[Future work](#future-work) · [Engine integration](#engine-integration) · [License](#license)
+
+The solver's deep dive (design, every chart, verified numbers, limitations) is in [`sim/README.md`](sim/README.md).
 
 ## Gas
 
@@ -51,52 +76,6 @@ RTX 4090, release build, GPU timestamps for stage times, pipelined submits for f
 | Simulation step rate against grid size, by pressure solver | Whole loop (simulate + render) at 30, 60 and 120 Hz simulation |
 | ![stages](sim/docs/images/charts/stage_breakdown.png) | ![render](sim/docs/images/charts/render_cost.png) |
 | Where a step's time goes at 128 cubed | Volume render cost |
-
-## Read this honestly: the neural parts
-
-The simulation core is a classic, carefully optimised grid solver (multigrid pressure projection). We built and
-trained the learned components, measured them against that core on real solver states, and report what happened:
-
-| learned component | verdict (measured) |
-|---|---|
-| **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](sim/nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
-| **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](sim/nf_upres/RESULTS.md) | Helps a little: the round-2 2x net is 12.5 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Not loaded by default: the solver's `Upsampler` hook defaults to trilinear and the engine does not build the upscaler. |
-| **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is, as a generated shader function (Helio's `helio-network-fit`, whose tests hold what the GPU gives to the CPU's); on/off switch measured (15-35 percent of render time). Against a path tracer of the same volumes, smoke in the sun is typically 10 percent off, at worst 28 (`feature/tests/multiple_scattering.rs`). |
-
-The default configuration is therefore the fast, accurate classical path. In the engine, the learned projection is not
-built in at all (see [Future work](#future-work)).
-
-## Contents
-
-[Getting started](#getting-started) · [The component](#the-component) · [Settings](#settings) ·
-[Your own volumes](#your-own-volumes-vol) · [How it works](#how-it-works) · [The scattering network](#the-scattering-network) ·
-[Performance](#performance) · [Limits](#limits) · [Troubleshooting](#troubleshooting) · [Developing](#developing) ·
-[Future work](#future-work) · [Engine integration](#engine-integration) · [License](#license)
-
-The solver's deep dive (design, every chart, verified numbers, limitations) is in [`sim/README.md`](sim/README.md).
-
-## Getting started
-
-The plugin lives at `plugins/vendor/neural_fluids` in a Pulsar-Native checkout:
-
-```bash
-git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
-```
-
-It is enabled by default (id `pulsar.neural_fluids`). To turn it off for a project, in its `Pulsar.toml`:
-
-```toml
-[plugins]
-"pulsar.neural_fluids" = false
-```
-
-Then, in the level editor:
-
-1. Add **Fluid Volume** from the environment entries.
-2. Make sure the level has a **directional light** (the sun). Without one the medium only dims what is behind it, emits,
-   and is lit by lamps.
-3. Move, rotate and scale the object; set **size** on the component.
-4. Pick a **density source**: a preset and seed, a [`.vol` file](#your-own-volumes-vol), a simulated gas, or a liquid.
 
 ## The component
 
@@ -258,83 +237,6 @@ To write it yourself (`NVVOL001`, little-endian):
 | Directory, one per volume | 64 | name (32, zero-padded), `u32` dx, dy, dz, `u64` offset, `u64` size, 4 unused |
 | Data | dx·dy·dz each | one byte per voxel (0 empty, 255 densest), x fastest, then y, then z |
 
-## How it works
-
-Solver → density band → march. The frame's media composite puts the result among the fog, the clouds
-and what draws after them.
-
-```mermaid
-flowchart LR
-  C[FluidVolumeComponent] --> S[source row]
-  S -->|row join with<br/>the object's transform| R[neural_fluids_volumes]
-  C --> K[shape registry]
-  K -->|made on a worker| A[density atlas<br/>up to 8 shapes]
-  S --> G[gas / liquid solver<br/>stepped in the frame]
-  G -->|one resample dispatch| B[density band]
-  R --> M
-  A --> M
-  B --> M
-  R --> W
-  A --> W
-  B --> W
-  subgraph Early [Density pass, before the lighting]
-    W[each volume drawn into<br/>the frame's map of the sun]
-  end
-  W -->|shadow on ground, glass, fog,<br/>and the other volumes| F[whatever the sun lights]
-  subgraph Pass [Neural fluids pass, media slot]
-    V[resolve<br/>sun + lamps per volume] --> M[march<br/>reduced resolution]
-    M --> T[temporal<br/>reproject + clamp]
-  end
-  L[lights, and shadow maps<br/>or the meshes' rays] --> V
-  A[the atmosphere: the colour<br/>it leaves of the sun] --> M
-  I[the light the air holds:<br/>sky and bounce] --> M
-  L --> M
-  T -->|light, opacity,<br/>mean distance| O[Helio's media composite]
-```
-
-Along each camera ray, inside each box (nearest first, at most 4 per pixel):
-
-```mermaid
-flowchart TD
-  P[step: read density] -->|empty| P
-  P --> Q[sun: shadow map or ray, the clouds and<br/>other volumes, then 4 samples<br/>of the volume's own shadow]
-  Q --> N{network due?}
-  N -->|yes| E[8 probes + local values<br/>→ 12 inputs → MLP → w1, w2]
-  N -->|no| U[reuse last w1, w2]
-  E --> Sum[add single + multiple scattering,<br/>lamps, the surroundings' light,<br/>emission; reduce transmittance]
-  U --> Sum
-  Sum -->|until opaque or out of the box| P
-```
-
-## The scattering network
-
-`12 → 16 → 16 → 2`, LeakyReLU, softplus on the outputs: 514 parameters, 480 multiply-adds. It predicts only what single
-scattering misses, and colour is applied outside it:
-
-```
-multiple = (w1 · albedo + w2 · albedo²) · sun_radiance
-```
-
-| Inputs | Meaning |
-|---|---|
-| 1 – 4 | Transmittance toward the sun at 0.05, 0.2, 0.8, 2.4 box sides |
-| 5 – 6 | Ambient occlusion on two shells around the point |
-| 7 | Local density |
-| 8 | Albedo luminance |
-| 9 | Extinction per box side |
-| 10 | Anisotropy |
-| 11 | Cosine between the sun and view directions |
-| 12 | Near-field optical step |
-
-Accuracy, measured in the training repository (`neural-volumetric-renderer`), not in this plugin: against a 256-path
-Monte Carlo reference on two volumes, mean multiple-scattering 0.00182 (network) vs 0.00209 (reference), mean relative
-error 0.088. That check used that renderer's marcher and lighting. In this plugin,
-`feature/tests/multiple_scattering.rs` traces the light through three presets with the sun behind and ahead: typically
-10 percent off, at worst 28 (dense, white, backlit smoke, too bright). Input 11 is 1 with the sun straight ahead, as
-in the phase function: until this test both marches gave the network its opposite, and smoke that scatters forward was
-up to twice too bright with the sun behind the camera and too dark against it. Turning the network off saves 15-35
-percent of render time (measured in `sim/`).
-
 ## Performance
 
 Numbers from [sim/README.md](sim/README.md#performance): RTX 4090, release build, GPU timestamps for stage times,
@@ -417,7 +319,106 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 | Some volumes missing | More than 8 distinct shapes or simulated volumes: the log warns |
 | Grain or trails when moving | Raise *Responsiveness*, or raise *Steps* |
 
-## Developing
+## For developers
+
+Pulsar-Native vendors this repository as a git submodule at `plugins/vendor/neural_fluids`. It builds only inside a Pulsar-Native checkout:
+
+```bash
+git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
+```
+
+### Read this honestly: the neural parts
+
+The simulation core is a classic, carefully optimised grid solver (multigrid pressure projection). We built and
+trained the learned components, measured them against that core on real solver states, and report what happened:
+
+| learned component | verdict (measured) |
+|---|---|
+| **Learned pressure projection** (3D U-Net + smoothing sweeps), [details](sim/nf_neural/RESULTS.md) | **Does not beat multigrid** on real states at equal GPU time. It beats 16 plain red-black Gauss-Seidel sweeps, and wins only on synthetic 1000:1 density-contrast cases. Shipped as an opt-in mode, **not** the default. |
+| **Learned detail upscaler** (coarse sim to 2x/4x finer density), [details](sim/nf_upres/RESULTS.md) | Helps a little: the round-2 2x net is 12.5 percent lower L1 than cubic interpolation on held-out nudged pairs (almost all from sharp wind-pillar scenes; 1-5 percent on smoke, worse on Rayleigh-Taylor). It does not recover turbulence the coarse sim never had. Not loaded by default: the solver's `Upsampler` hook defaults to trilinear and the engine does not build the upscaler. |
+| **Learned multiple-scattering network** (12-16-16-2 MLP, in the volume renderer) | Used as is, as a generated shader function (Helio's `helio-network-fit`, whose tests hold what the GPU gives to the CPU's); on/off switch measured (15-35 percent of render time). Against a path tracer of the same volumes, smoke in the sun is typically 10 percent off, at worst 28 (`feature/tests/multiple_scattering.rs`). |
+
+The default configuration is therefore the fast, accurate classical path. In the engine, the learned projection is not
+built in at all (see [Future work](#future-work)).
+
+### How it works
+
+Solver → density band → march. The frame's media composite puts the result among the fog, the clouds
+and what draws after them.
+
+```mermaid
+flowchart LR
+  C[FluidVolumeComponent] --> S[source row]
+  S -->|row join with<br/>the object's transform| R[neural_fluids_volumes]
+  C --> K[shape registry]
+  K -->|made on a worker| A[density atlas<br/>up to 8 shapes]
+  S --> G[gas / liquid solver<br/>stepped in the frame]
+  G -->|one resample dispatch| B[density band]
+  R --> M
+  A --> M
+  B --> M
+  R --> W
+  A --> W
+  B --> W
+  subgraph Early [Density pass, before the lighting]
+    W[each volume drawn into<br/>the frame's map of the sun]
+  end
+  W -->|shadow on ground, glass, fog,<br/>and the other volumes| F[whatever the sun lights]
+  subgraph Pass [Neural fluids pass, media slot]
+    V[resolve<br/>sun + lamps per volume] --> M[march<br/>reduced resolution]
+    M --> T[temporal<br/>reproject + clamp]
+  end
+  L[lights, and shadow maps<br/>or the meshes' rays] --> V
+  A[the atmosphere: the colour<br/>it leaves of the sun] --> M
+  I[the light the air holds:<br/>sky and bounce] --> M
+  L --> M
+  T -->|light, opacity,<br/>mean distance| O[Helio's media composite]
+```
+
+Along each camera ray, inside each box (nearest first, at most 4 per pixel):
+
+```mermaid
+flowchart TD
+  P[step: read density] -->|empty| P
+  P --> Q[sun: shadow map or ray, the clouds and<br/>other volumes, then 4 samples<br/>of the volume's own shadow]
+  Q --> N{network due?}
+  N -->|yes| E[8 probes + local values<br/>→ 12 inputs → MLP → w1, w2]
+  N -->|no| U[reuse last w1, w2]
+  E --> Sum[add single + multiple scattering,<br/>lamps, the surroundings' light,<br/>emission; reduce transmittance]
+  U --> Sum
+  Sum -->|until opaque or out of the box| P
+```
+
+### The scattering network
+
+`12 → 16 → 16 → 2`, LeakyReLU, softplus on the outputs: 514 parameters, 480 multiply-adds. It predicts only what single
+scattering misses, and colour is applied outside it:
+
+```
+multiple = (w1 · albedo + w2 · albedo²) · sun_radiance
+```
+
+| Inputs | Meaning |
+|---|---|
+| 1 – 4 | Transmittance toward the sun at 0.05, 0.2, 0.8, 2.4 box sides |
+| 5 – 6 | Ambient occlusion on two shells around the point |
+| 7 | Local density |
+| 8 | Albedo luminance |
+| 9 | Extinction per box side |
+| 10 | Anisotropy |
+| 11 | Cosine between the sun and view directions |
+| 12 | Near-field optical step |
+
+Accuracy, measured in the training repository (`neural-volumetric-renderer`), not in this plugin: against a 256-path
+Monte Carlo reference on two volumes, mean multiple-scattering 0.00182 (network) vs 0.00209 (reference), mean relative
+error 0.088. That check used that renderer's marcher and lighting. In this plugin,
+`feature/tests/multiple_scattering.rs` traces the light through three presets with the sun behind and ahead: typically
+10 percent off, at worst 28 (dense, white, backlit smoke, too bright). Input 11 is 1 with the sun straight ahead, as
+in the phase function: until this test both marches gave the network its opposite, and smoke that scatters forward was
+up to twice too bright with the sun behind the camera and too dark against it. Turning the network off saves 15-35
+percent of render time (measured in `sim/`).
+
+### Developing
 
 ```bash
 cargo test -p helio-pass-neural-fluids -p neural_fluids_component -p neural_fluids_plugin
@@ -445,7 +446,7 @@ the form every small network of the engine has (Helio's `helio-network-fit`). It
 `helio_network_fit::Network` and save what its `wgsl` gives over that file. What the network is asked is the march's
 `encode_inputs`: a change there needs another training.
 
-## Future work
+### Future work
 
 - High-fi water: a surface treatment over the liquid's particles (the water plugin's surface seam), and spray from the
   break's impacts.
@@ -455,7 +456,7 @@ the form every small network of the engine has (Helio's `helio-network-fit`). It
 - A faster liquid transfer (sorted-particle P2G); the liquid is the slowest part of the loop at 4.5 M particles.
 - A dedicated plugin icon.
 
-## Engine integration
+### Engine integration
 
 How `sim/` runs inside the pass (`feature/src/sim.rs`):
 
