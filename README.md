@@ -319,13 +319,13 @@ To spend less, in order: march resolution `quarter`, steps `32`, network every `
 | Some volumes missing | More than 8 distinct shapes or simulated volumes: the log warns |
 | Grain or trails when moving | Raise *Responsiveness*, or raise *Steps* |
 
-## License
-
-MPL-2.0, see [`LICENSE`](LICENSE).
-
 ## For developers
 
-Pulsar-Native vendors this repository as a git submodule at `plugins/vendor/neural_fluids`. It builds only inside a Pulsar-Native checkout.
+Pulsar-Native vendors this repository as a git submodule at `plugins/vendor/neural_fluids`. It builds only inside a Pulsar-Native checkout:
+
+```bash
+git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
+```
 
 ### Read this honestly: the neural parts
 
@@ -488,3 +488,7 @@ How `sim/` runs inside the pass (`feature/src/sim.rs`):
 
 The pass still reads one buffer back, without waiting: its volume rows. The CPU decides from them which solvers exist, what
 they are built from (the box's size, the authoring) and which shapes to load, and maps gravity into each grid's axes.
+
+## License
+
+MPL-2.0, see [`LICENSE`](LICENSE).
