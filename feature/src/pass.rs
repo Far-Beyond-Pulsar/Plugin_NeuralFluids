@@ -655,9 +655,9 @@ impl RenderPass for NeuralFluidsPass {
             self.quiet = true;
             return Ok(());
         }
-        let density_frame = ctx.buffer(self.io.density_frame).clone();
-        let atlas = ctx.view(self.io.density_shapes).clone();
-        let sim_density = ctx.view(self.io.density_bands).clone();
+        let density_frame = ctx.buffer(self.io.density_frame);
+        let atlas = ctx.view(self.io.density_shapes);
+        let sim_density = ctx.view(self.io.density_bands);
         self.quiet = false;
         let device = ctx.device;
         let depth = ctx.view(self.io.depth);
@@ -712,7 +712,7 @@ impl RenderPass for NeuralFluidsPass {
             .reprojection
             .and_then(|port| ctx.try_buffer(port))
             .unwrap_or_else(|| self.fallback_reprojection.clone());
-        let air = ctx.view(self.io.air_light).clone();
+        let air = ctx.view(self.io.air_light);
         let lights = ctx
             .rows(self.io.lights)
             .map(|h| h.buffer)
@@ -720,9 +720,9 @@ impl RenderPass for NeuralFluidsPass {
         let Some(rows) = ctx.rows(self.io.volumes).map(|h| h.buffer) else {
             return Ok(());
         };
-        let sun_map = ctx.view(self.io.sun_map).clone();
-        let sun_frame = ctx.buffer(self.io.sun_frame).clone();
-        let sky_frame = ctx.buffer(self.io.sky_frame).clone();
+        let sun_map = ctx.view(self.io.sun_map);
+        let sun_frame = ctx.buffer(self.io.sun_frame);
+        let sky_frame = ctx.buffer(self.io.sky_frame);
         self.cache.end_frame();
         let group = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
             self.cache.bind_group(

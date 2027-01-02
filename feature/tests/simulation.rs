@@ -1361,7 +1361,7 @@ fn a_device_that_binds_too_few_storage_buffers_holds_no_medium() {
         volume(centre, Vec3::ONE, SIMULATED_SHAPE_KEY, gas(0.4, -0.6)),
         volume(centre, Vec3::ONE, LIQUID_SHAPE_KEY, pool(0.5)),
     ];
-    let mut h = Harness::new(device.clone(), queue.clone(), &rows, &[]);
+    let mut h = Harness::new(device.clone(), queue, &rows, &[]);
     for _ in 0..30 {
         h.frame(1.0 / 60.0);
     }
@@ -1467,7 +1467,7 @@ fn a_liquid_column_collapses_under_gravity_in_a_turned_box() {
     for (i, a) in axes.iter().enumerate() {
         row.inv[i] = [a.x, a.y, a.z, -a.dot(centre)];
     }
-    let mut h = Harness::new(device.clone(), queue.clone(), &[row], &[]);
+    let mut h = Harness::new(device.clone(), queue, &[row], &[]);
     h.warm_up();
     h.frame(1.0 / 60.0);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
