@@ -103,7 +103,7 @@ pub fn loss_and_grad(net: &Net, c: &Case, lc: &LossCfg, grad: &mut [f32]) -> Los
     }
     // residual after the polish
     if lc.w_pol > 0.0 && lc.polish_sweeps > 0 {
-        let mut q1 = qh.clone();
+        let mut q1 = qh;
         lv.rbgs(&mut q1, &cn.d, lc.polish_sweeps);
         lv.residual(&q1, &cn.d, &mut r);
         let nr = (r.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() + 1e-20).sqrt();
@@ -255,7 +255,7 @@ pub fn evaluate(net: &Net, cases: &[Case]) -> EvalReport {
                 );
                 out.push(m(&r.x));
             }
-            let mut q = warm.clone();
+            let mut q = warm;
             for k in 1..=2 {
                 let mut r = vec![0.0; n];
                 lv.residual(&q, &cn.d, &mut r);

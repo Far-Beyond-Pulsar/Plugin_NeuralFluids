@@ -199,7 +199,7 @@ fn main() {
     let cfg = NetConfig::basic(a.widths.clone(), a.enc.clone(), a.dec.clone(), a.in_ch);
     let mut net = match &a.resume {
         Some(p) => Net::load(p).unwrap(),
-        None => Net::new(cfg.clone(), a.seed),
+        None => Net::new(cfg, a.seed),
     };
     println!(
         "config {:?}: {} params, {:.0} MAC/cell; steps {} batch {} lr {}->{}",

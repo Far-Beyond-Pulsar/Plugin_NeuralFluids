@@ -646,7 +646,7 @@ fn scaled_plume_error_and_cost() {
     let Some(gpu) = gpu() else { return };
     let mut full = scenes::smoke_plume(&gpu, [64, 64, 64]);
     full.cfg.substeps = Some(1);
-    let mut cfg = scenes::smoke_plume(&gpu, [64, 64, 64]).cfg.clone();
+    let mut cfg = scenes::smoke_plume(&gpu, [64, 64, 64]).cfg;
     cfg.substeps = Some(1);
     cfg.quality.sim_scale = 2;
     let mut sc = ScaledFluid::new(&gpu, cfg);

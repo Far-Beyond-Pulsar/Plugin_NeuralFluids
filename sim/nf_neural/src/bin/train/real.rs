@@ -189,7 +189,7 @@ pub fn run(a: &Args, r: &RealArgs) {
     }
     let mut net = match &a.resume {
         Some(p) => Net::load(p).unwrap(),
-        None => Net::new(cfg.clone(), a.seed),
+        None => Net::new(cfg, a.seed),
     };
     println!(
         "real mode, config {:?}: {} params, {:.0} MAC/cell; steps {} batch {} lr {}->{} real_frac {}",
