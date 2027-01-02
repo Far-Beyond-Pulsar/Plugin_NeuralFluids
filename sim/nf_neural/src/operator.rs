@@ -23,7 +23,10 @@ pub struct Level {
 }
 
 struct SPtr(*mut f32);
+// SAFETY: used only by `rbgs_color`, whose threads each write the cells of their
+// own z plane and one colour, and read only cells of the other colour.
 unsafe impl Send for SPtr {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for SPtr {}
 
 fn series3(a: f32, b: f32, c: f32) -> f32 {
@@ -149,28 +152,28 @@ impl Level {
 
     /// Off-diagonal sum `sum_f c_f q_nb` at cell (x,y,z).
     #[inline(always)]
-    fn offsum(&self, q: &[f32], x: usize, y: usize, z: usize) -> f32 {
+    fn offsum(&self, q: impl Fn(usize) -> f32, x: usize, y: usize, z: usize) -> f32 {
         let d = self.dims;
         let [nx, ny, nz] = d;
         let i = x + nx * (y + ny * z);
         let mut s = 0.0;
         if x > 0 {
-            s += self.cx[ui(d, x, y, z)] * q[i - 1];
+            s += self.cx[ui(d, x, y, z)] * q(i - 1);
         }
         if x + 1 < nx {
-            s += self.cx[ui(d, x + 1, y, z)] * q[i + 1];
+            s += self.cx[ui(d, x + 1, y, z)] * q(i + 1);
         }
         if y > 0 {
-            s += self.cy[vi(d, x, y, z)] * q[i - nx];
+            s += self.cy[vi(d, x, y, z)] * q(i - nx);
         }
         if y + 1 < ny {
-            s += self.cy[vi(d, x, y + 1, z)] * q[i + nx];
+            s += self.cy[vi(d, x, y + 1, z)] * q(i + nx);
         }
         if z > 0 {
-            s += self.cz[wi(d, x, y, z)] * q[i - nx * ny];
+            s += self.cz[wi(d, x, y, z)] * q(i - nx * ny);
         }
         if z + 1 < nz {
-            s += self.cz[wi(d, x, y, z + 1)] * q[i + nx * ny];
+            s += self.cz[wi(d, x, y, z + 1)] * q(i + nx * ny);
         }
         s
     }
@@ -186,7 +189,7 @@ impl Level {
                     o[x + nx * y] = if self.active[i] == 0 {
                         0.0
                     } else {
-                        self.diag[i] * q[i] - self.offsum(q, x, y, z)
+                        self.diag[i] * q[i] - self.offsum(|j| q[j], x, y, z)
                     };
                 }
             }
@@ -264,17 +267,22 @@ impl Level {
     pub fn rbgs_color(&self, q: &mut [f32], rhs: &[f32], color: usize) {
         let [nx, ny, nz] = self.dims;
         let p = SPtr(q.as_mut_ptr());
-        let len = q.len();
         let body = |z: usize| {
             // Reads neighbours (other colour, never written in this phase), writes own colour only.
             let pp = &p;
-            let qs = unsafe { std::slice::from_raw_parts(pp.0 as *const f32, len) };
+            // No slice over the buffer: other threads write it meanwhile.
+            // SAFETY: `offsum` asks only for neighbours of a cell of this colour
+            // inside the grid, which have the other colour: in bounds, and no
+            // thread writes them in this phase.
+            let q = |j: usize| unsafe { *pp.0.add(j) };
             for y in 0..ny {
                 let mut x = (color + y + z) & 1;
                 while x < nx {
                     let i = x + nx * (y + ny * z);
                     if self.active[i] != 0 && self.diag[i] > 0.0 {
-                        let v = (rhs[i] + self.offsum(qs, x, y, z)) / self.diag[i];
+                        let v = (rhs[i] + self.offsum(q, x, y, z)) / self.diag[i];
+                        // SAFETY: `i` is in the grid, and only this thread
+                        // touches a cell of this colour in plane `z`.
                         unsafe { *pp.0.add(i) = v };
                     }
                     x += 2;
